@@ -1,5 +1,6 @@
 """LLM/STT 연결 지점. LLM은 Gemini(GEMINI_API_KEY+GEMINI_MODEL) → Groq(GROQ_API_KEY+GROQ_LLM_MODEL) →
 로컬 Ollama(OLLAMA_MODEL) 순으로 설정된 것을 쓰고, 앞 단계가 없거나 호출이 실패하면 다음으로 넘어간다.
+USE_PAID_MODEL=true면 그 앞에 유료 Claude API(claude_llm)를 가장 먼저 쓴다.
 GROQ_API_KEY는 STT(Whisper)와 LLM 양쪽에 같은 키를 쓴다 — Groq 콘솔에서 발급 한 번이면 된다.
 STT는 CLOVA_SPEECH_INVOKE_URL과 CLOVA_SPEECH_SECRET_KEY가 모두 있으면 네이버 CLOVA Speech를 쓰되, 이번 달 무료 사용량
 (CLOVA_SPEECH_FREE_MINUTES, 기본 20분)을 다 썼거나 호출이 실패하면 GROQ_API_KEY가 있을 때 Groq의 Whisper API로,
@@ -22,6 +23,7 @@ import wave
 from django.db.models import Sum
 from django.utils import timezone
 
+from . import claude_llm
 from .models import SttUsage
 
 logger = logging.getLogger(__name__)
@@ -63,8 +65,17 @@ def _groq_llm_enabled():
     return bool(os.environ.get("GROQ_API_KEY") and os.environ.get("GROQ_LLM_MODEL"))
 
 
-def _enabled():
+def paid_model_enabled():
+    """USE_PAID_MODEL=true인가. 켜져 있으면 Claude를 먼저 쓰고, 결정 추출의 추천 문장 재생성을 건너뛴다."""
+    return claude_llm.enabled()
+
+
+def _free_llm_enabled():
     return _gemini_enabled() or _groq_llm_enabled() or bool(os.environ.get("OLLAMA_MODEL"))
+
+
+def _enabled():
+    return paid_model_enabled() or _free_llm_enabled()
 
 
 def _is_korean_or_english(text):
@@ -469,7 +480,21 @@ def stt_status_text():
 
 def _generate(prompt, temperature=None):
     """Gemini 모델들(GEMINI_MODEL에 적힌 순서) → Groq(GROQ_LLM_MODEL) → 로컬 Ollama. 설정되지 않았거나 실패한 단계는
-    건너뛴다. 어느 모델이 답했고 몇 초 걸렸는지 서버 로그에 남긴다."""
+    건너뛴다. 어느 모델이 답했고 몇 초 걸렸는지 서버 로그에 남긴다.
+
+    USE_PAID_MODEL=true면 Claude를 가장 먼저 부른다. Claude가 실패하면 무료 LLM이 설정돼 있을 때만 그쪽으로
+    넘어가고, 없으면 실패를 그대로 올린다. Claude에는 temperature를 보내지 않는다(claude_llm.generate 참고)."""
+    if paid_model_enabled():
+        started = time.monotonic()
+        try:
+            text = claude_llm.generate(prompt)
+        except OSError as error:
+            if not _free_llm_enabled():
+                raise
+            logger.warning("Claude(%s) 실패(%s) → 무료 LLM으로 전환", claude_llm.model_name(), error)
+        else:
+            logger.info("LLM 응답: Claude(%s) %.1f초", claude_llm.model_name(), time.monotonic() - started)
+            return text
     ollama = os.environ.get("OLLAMA_MODEL")
     # Gemini가 모두 실패했을 때 넘어갈 다음 단계의 이름(로그용). 없으면 Gemini 실패를 그대로 올린다.
     if _groq_llm_enabled():

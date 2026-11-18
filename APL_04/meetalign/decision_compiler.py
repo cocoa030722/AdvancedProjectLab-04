@@ -428,6 +428,12 @@ def compile_specs(source, meeting=None):
     )
     if items is None:
         return parse_items(json.dumps(FAKE_DECISIONS))
+    # 유료 모델(USE_PAID_MODEL=true)에서는 재생성 호출을 건너뛰어 비용을 줄인다. 모호어가 남은 추천 문장을
+    # 버리는 첫 추출의 규칙(_parse_candidates)은 그대로 적용된다. 건너뛰면 item["check"]가 붙지 않으므로
+    # compile_meeting의 검증 집계는 모두 0이 된다.
+    if services.paid_model_enabled():
+        logger.info("결정 추출: 유료 모델 사용 중이라 추천 문장 재생성을 건너뜁니다")
+        return items
     # 추천 문장을 진행자에게 내보내기 전에 되짚는다(검증 → 1회 재생성 → 폐기). 가짜 응답 경로에는
     # 붙이지 않는다 — LLM이 없어 다시 쓸 수 없고, 가짜 모드는 화면 시연용이다.
     # import를 함수 안에서 하는 이유: decision_refine이 이 모듈을 쓰므로 위에서 부르면 순환 import다.
