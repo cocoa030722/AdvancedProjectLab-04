@@ -168,6 +168,13 @@ def _text_warnings(text, where, phrases=AMBIGUOUS_PHRASES):
     return found
 
 
+# 원문이 미확정이라고 명시하면 그 말을 인용한 문장을 공개 전에 확인한다.
+_UNSETTLED_EVIDENCE = re.compile(
+    r"(?:정해지지|확정되지|정하지|확정하지|합의하지)\s*(?:않|못)"
+    r"|(?:담당자?|기한|일정|범위|기준)\s*(?:(?:은|는|이|가)\s*)?미정"
+)
+
+
 def safety_warnings(final_text, evidence):
     """AI가 '명확'이라고 한 항목을 되짚는 규칙 안전망. 사유 목록을 돌려준다.
 
@@ -188,6 +195,8 @@ def safety_warnings(final_text, evidence):
         _text_warnings(final_text, "확정 문장", AMBIGUOUS_PHRASES + REFERENT_PHRASES)
         + _text_warnings(evidence, "원문")
     )
+    if _UNSETTLED_EVIDENCE.search(evidence):
+        found.append("원문에서 아직 정해지지 않았다고 했어요. 확정 문장을 확인해 주세요.")
     seen = []
     phrases_taken = set()
     for warning in found:
@@ -216,6 +225,31 @@ def _json_array(raw):
     return data if isinstance(data, list) else None
 
 
+# 애매함 점검표. 회의 뒤 결정 추출(_compile_prompt)과 회의 중 실시간 분석(live.analyze_prompt)이 같이 쓴다 — 회의 중에
+# 짚는 기준과 회의 뒤에 묻는 기준이 같아야, 회의 중에 처리한 애매함을 결정 확인에서 다른 이유로 다시 묻지 않는다.
+# 고칠 때는 두 프롬프트를 함께 확인한다.
+AMBIGUITY_CHECKLIST = (
+        "1. 기한이 없거나 막연하다: \"최대한 빨리\", \"되는 대로\", \"그때\", \"나중에\", \"쯤\", \"다음 주쯤\" 등\n"
+        "2. 정하지 않고 미뤘다: \"단톡에서 정해요\", \"이따 정해요\", \"봐서 정해요\" — 정할 때까지 팀원마다 "
+        "다르게 준비한다\n"
+        "3. 담당자나 범위가 불분명하다: \"각자\", \"편한 대로\", \"누가 하나\", 어디까지 하는지 안 정함\n"
+        "4. 선택지가 둘 이상 남았다: \"A 아니면 B\"\n"
+        "5. 회의 앞부분에 나온 제약과 충돌한다: 누군가 말한 불가능한 시간·사정이 나중에 정한 일정과 겹치는데 "
+        "아무도 짚지 않았다. 원문 전체에서 각자 말한 가능/불가능 시간을 먼저 모아 두고 대조하라.\n"
+        "6. 대답이 확답이 아니다: \"일단 알겠어요\", \"아마도\", \"해 볼게요\"\n"
+        "7. 그 밖에 위에 없더라도, 팀원이 회의를 마치고 각자 다르게 이해하거나 다르게 행동할 수 있는 점: 같은 말을 "
+        "다르게 받아들일 수 있다(예: \"한 장 정도\"가 슬라이드인지 문서인지), 가리키는 대상이 불분명하다(\"아까 그거\"), "
+        "완료 기준이 없다, 사람마다 말한 내용이 엇갈렸는데 정리하지 않았다, 조건이 풀려야 확정되는 결정이다(\"면접 "
+        "없으면 금요일\"). 7번은 실제로 행동이 갈릴 때만 붙이고, 말투만 다른 정도로는 붙이지 마라.\n"
+)
+
+
+def review_hint_lines(lines, extra_phrases=()):
+    """모호 표현이 든 말만 추린다 — LLM에 '반드시 검토하라'고 짚어 주기만 하고 판정은 맡긴다(_review_hints 참고)."""
+    phrases = AMBIGUOUS_PHRASES + REFERENT_PHRASES + tuple(extra_phrases)
+    return [line for line in lines if any(phrase in line for phrase in phrases)]
+
+
 def _review_hints(source):
     """전사본에서 모호 표현이 있는 문장만 추려 LLM이 놓치지 않게 짚어준다.
 
@@ -224,9 +258,7 @@ def _review_hints(source):
     표현을 섞어도 과도하게 틀어막는(false positive) 비용이 없다 — LLM이 '결정이 아니다'로
     걸러내면 그만이다.
     """
-    sentences = re.split(r"(?<=[.!?])\s+", source.strip())
-    hint_phrases = AMBIGUOUS_PHRASES + REFERENT_PHRASES
-    return [s for s in sentences if any(phrase in s for phrase in hint_phrases)]
+    return review_hint_lines(re.split(r"(?<=[.!?])\s+", source.strip()))
 
 
 # candidate의 빈칸을 어떻게 채울지. 예전에는 "원문에 없는 날짜·이름을 지어내지 마라"로 막았는데,
@@ -272,6 +304,7 @@ def collect_meeting_info(meeting):
     AI가 "회의정보에서 가져왔다"고 주장한 값의 대조(_info_text).
     """
     at = timezone.localtime(meeting.created_at)
+    from . import live  # live가 이 모듈을 쓰므로 위에서 부르면 순환 import다
     return {
         "date": "%d년 %d월 %d일 (%s)" % (at.year, at.month, at.day, "월화수목금토일"[at.weekday()]),
         "participants": _participant_names(meeting),
@@ -280,6 +313,8 @@ def collect_meeting_info(meeting):
             "%s — %s" % (decision.what, decision.undecided_reason)
             for decision in carryover_decisions(meeting)
         ],
+        # 실시간 세션에서 진행자가 '처리됨'으로 체크한 애매한 점. 같은 애매함으로 다시 묻지 않게 한다.
+        "resolved": live.resolved_flag_texts(meeting),
     }
 
 
@@ -305,6 +340,10 @@ def _meeting_info_block(meeting_info):
     if meeting_info["carryover"]:
         lines.append("- 지난 회의 미결정 안건(이번에 다시 다뤄질 수 있다):")
         lines.extend("  · %s" % row for row in meeting_info["carryover"])
+    if meeting_info.get("resolved"):
+        lines.append("- 회의 중 진행자가 이미 확인하고 처리한 애매한 점(안건과 원문 구절이 모두 일치할 때만 다시 묻지 마라. "
+                     "같은 안건의 다른 애매함이나 같은 표현을 쓴 다른 안건은 따로 판단하라):")
+        lines.extend("  · %s" % row for row in meeting_info["resolved"])
     return "\n" + "\n".join(lines) + "\n"
 
 
@@ -348,18 +387,7 @@ def _compile_prompt(source, meeting_info=None):
         "대기 시간이 길어질 수 있다는 이유만으로는 ambiguous: true로 분류하지 않는다. "
         "기한 차이로 팀원이 서로 다른 시점에 실제 후속 작업을 시작하거나, 다른 약속과 충돌한다는 "
         "원문 근거가 있을 때만 기한을 문제로 삼는다.\n"
-        "1. 기한이 없거나 막연하다: \"최대한 빨리\", \"되는 대로\", \"그때\", \"나중에\", \"쯤\", \"다음 주쯤\" 등\n"
-        "2. 정하지 않고 미뤘다: \"단톡에서 정해요\", \"이따 정해요\", \"봐서 정해요\" — 정할 때까지 팀원마다 "
-        "다르게 준비한다\n"
-        "3. 담당자나 범위가 불분명하다: \"각자\", \"편한 대로\", \"누가 하나\", 어디까지 하는지 안 정함\n"
-        "4. 선택지가 둘 이상 남았다: \"A 아니면 B\"\n"
-        "5. 회의 앞부분에 나온 제약과 충돌한다: 누군가 말한 불가능한 시간·사정이 나중에 정한 일정과 겹치는데 "
-        "아무도 짚지 않았다. 원문 전체에서 각자 말한 가능/불가능 시간을 먼저 모아 두고 대조하라.\n"
-        "6. 대답이 확답이 아니다: \"일단 알겠어요\", \"아마도\", \"해 볼게요\"\n"
-        "7. 그 밖에 위에 없더라도, 팀원이 회의를 마치고 각자 다르게 이해하거나 다르게 행동할 수 있는 점: 같은 말을 "
-        "다르게 받아들일 수 있다(예: \"한 장 정도\"가 슬라이드인지 문서인지), 가리키는 대상이 불분명하다(\"아까 그거\"), "
-        "완료 기준이 없다, 사람마다 말한 내용이 엇갈렸는데 정리하지 않았다, 조건이 풀려야 확정되는 결정이다(\"면접 "
-        "없으면 금요일\"). 7번은 실제로 행동이 갈릴 때만 붙이고, 말투만 다른 정도로는 붙이지 마라.\n"
+        + AMBIGUITY_CHECKLIST +
         "1~7에 해당하더라도 그 해석 차이가 담당·실행 시점·범위·완료 기준 등 팀원의 행동을 어떻게 바꿀지 "
         "구체적으로 설명할 수 있을 때만 ambiguous: true다. 표현이 느슨해도 실제로 할 일이 같다면 "
         "ambiguous: false다. 결론을 명시적으로 미룬 안건은 행동 차이가 아직 없어도 확인 대상으로 둔다.\n\n"
@@ -393,7 +421,7 @@ def _compile_prompt(source, meeting_info=None):
 def _generate_parsed(prompt, parser, what_failed):
     """프롬프트를 보내고 파싱까지 성공할 때까지 최대 (1 + PARSE_RETRIES)번 시도한다.
 
-    - 연결 실패(OSError)와 응답 언어 오류는 None을 돌려준다 → 호출자가 가짜 응답으로 대체.
+    - 연결 실패(OSError)와 응답 언어 오류는 원인을 알리고 추출을 중단한다.
     - 연결은 됐는데 형식이 재시도 후에도 안 맞으면 DecisionCompileError를 올린다 — 읽을 수
       있는 결정이 하나도 없으면 화면에 보여줄 게 없으므로 회의 단위로 실패시키고 진행자에게
       사유를 띄운다. 항목 하나의 형식이 틀린 경우는 parse_items가 그 항목만 비워서 넘긴다.
@@ -401,10 +429,10 @@ def _generate_parsed(prompt, parser, what_failed):
     for _ in range(PARSE_RETRIES + 1):
         try:
             raw = services._generate_clean(prompt)
-        except OSError:
-            return None
+        except OSError as error:
+            raise DecisionCompileError("AI에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.") from error
         if raw is None:
-            return None
+            raise DecisionCompileError("AI 응답의 언어를 확인해 주세요. 잠시 뒤 다시 시도해 주세요.")
         parsed = parser(raw)
         if parsed:
             return parsed
@@ -414,20 +442,20 @@ def _generate_parsed(prompt, parser, what_failed):
 
 
 def compile_specs(source, meeting=None):
-    """녹취 원문 → [응답 항목, ...]. LLM이 없거나 연결이 안 되면 가짜 응답을 돌려준다.
+    """녹취 원문 → [응답 항목, ...]. LLM을 설정하지 않은 시연 환경에서는 가짜 응답을 돌려준다.
 
     meeting을 주면 회의 정보(날짜·참석자·마감일·이월 안건)를 프롬프트에 함께 보내고, AI가 채운
     값의 출처를 그 정보와 대조한다.
     """
     meeting_info = collect_meeting_info(meeting) if meeting is not None else None
-    if not (services._enabled() and source):
+    if not services._enabled():
         return parse_items(json.dumps(FAKE_DECISIONS))
+    if not source.strip():
+        raise DecisionCompileError("결정을 추출할 녹취 원문이 없습니다.")
     items = _generate_parsed(
         _compile_prompt(source, meeting_info),
         lambda raw: parse_items(raw, source_text=source, meeting_info=meeting_info), "결정",
     )
-    if items is None:
-        return parse_items(json.dumps(FAKE_DECISIONS))
     # 확인이 필요한 항목의 추천 문장은 별도 호출로 쓰고(decision_recommend), 진행자에게 내보내기 전에
     # 되짚는다(검증 → 1회 재생성 → 폐기). 가짜 응답 경로에는 붙이지 않는다 — LLM이 없어 쓸 수 없고,
     # 가짜 모드는 화면 시연용이라 FAKE_DECISIONS에 추천 문장이 이미 들어 있다.
@@ -533,7 +561,10 @@ def _info_text(meeting_info):
     if not meeting_info:
         return ""
     parts = []
-    for value in meeting_info.values():
+    # 처리한 애매한 점은 값의 출처가 아니다 — 그 안의 표현을 '회의정보에서 가져왔다'로 인정하지 않는다.
+    for key, value in meeting_info.items():
+        if key == "resolved":
+            continue
         parts.extend(value if isinstance(value, (list, tuple)) else [value])
     return " / ".join(str(part) for part in parts if part)
 
@@ -660,7 +691,8 @@ def compile_meeting(meeting):
     ambiguous_count = 0
     few_candidates = 0
     try:
-        ambiguous_count, few_candidates = _save_items(meeting, items)
+        from . import live
+        ambiguous_count, few_candidates = _save_items(meeting, items, live.resolved_warning_quotes(meeting))
     except IntegrityError:
         # 진행자가 추출 버튼을 두 번 눌렀을 때. 위의 exists() 검사는 LLM 호출(수 초) 앞에
         # 있으므로 두 요청이 모두 빈 상태를 보고 통과해 같은 order를 쓰려 한다. 먼저 저장한
@@ -696,13 +728,16 @@ def _looks_deferred(item):
     return any(phrase in item["evidence"] for phrase in DEFERRAL_PHRASES)
 
 
-def _save_items(meeting, items):
-    """응답 항목들을 Decision/Interpretation으로 저장하고 (확인 필요 수, 후보 없는 수)를 돌려준다."""
+def _save_items(meeting, items, resolved_quotes=()):
+    """응답 항목들을 Decision/Interpretation으로 저장하고 (확인 필요 수, 후보 없는 수)를 돌려준다.
+
+    resolved_quotes는 진행자가 '처리됨'을 누른 안건과 그 인용 구절이다.
+    """
     ambiguous_count = 0
     few_candidates = 0
     with transaction.atomic():
         for order, item in enumerate(items):
-            warnings, divergence_reason, final_text, candidates, draft_hint = _resolve_item(item)
+            warnings, divergence_reason, final_text, candidates, draft_hint = _resolve_item(item, resolved_quotes)
             decision = Decision.objects.create(
                 meeting=meeting, order=order, what=item["topic"],
                 warnings=warnings, divergence_reason=divergence_reason, impact=item["impact"],
@@ -726,7 +761,29 @@ def _save_items(meeting, items):
     return ambiguous_count, few_candidates
 
 
-def _resolve_item(item):
+def _drop_resolved(warnings, item, resolved_quotes):
+    """같은 안건의 같은 원문에서 진행자가 처리한 문구만 경고에서 뺀다."""
+    if not warnings or not resolved_quotes:
+        return warnings
+    topic = decision_checks.squash(item["topic"])
+    evidence = decision_checks.squash_transcript(item["evidence"])
+    squashed = [
+        decision_checks.squash_transcript(quote)
+        for resolved_topic, quote in resolved_quotes
+        if decision_checks.squash(resolved_topic) == topic
+        and decision_checks.quote_in_source(quote, evidence)
+    ]
+    kept = []
+    for warning in warnings:
+        match = _QUOTED_PHRASE.search(warning)
+        quoted = decision_checks.squash(match.group(1)) if match else ""
+        if quoted and any(quoted in phrase for phrase in squashed):
+            continue
+        kept.append(warning)
+    return kept
+
+
+def _resolve_item(item, resolved_quotes=()):
     """응답 항목 하나 → (warnings, divergence_reason, final_text, candidates, draft_hint).
 
     네 갈래다.
@@ -756,7 +813,7 @@ def _resolve_item(item):
             return [], "근거를 원문에서 확인하지 못했어요", "", [], _draft_hint_text(unverified)
         candidates = [{"text": unverified, "evidence": "", "recommended": False}] if unverified else []
         return [], "근거를 원문에서 확인하지 못했어요", "", candidates, ""
-    warnings = safety_warnings(item["final"], item["evidence"])
+    warnings = _drop_resolved(safety_warnings(item["final"], item["evidence"]), item, resolved_quotes)
     if not warnings:
         return [], "", item["final"], [], ""
     draft_hint = (
