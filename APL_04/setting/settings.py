@@ -83,6 +83,7 @@ TEMPLATES = [
                 'django.contrib.messages.context_processors.messages',
                 'meetalign.context_processors.due_soon',
                 'meetalign.context_processors.notification_count',
+                'meetalign.context_processors.library_view',
             ],
         },
     },

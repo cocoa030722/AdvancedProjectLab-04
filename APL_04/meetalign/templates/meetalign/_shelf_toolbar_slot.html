@@ -1,0 +1,5 @@
+{% comment %}
+  목록으로 보는 중이면 '서가로 보기' 버튼이 들어갈 자리를 미리 비워 둔다 — 버튼은 서가 스크립트(_bookshelf.html)가 만들어 이
+  자리에 넣는데, 자리가 없으면 화면을 그린 뒤 버튼이 끼어들어 목록이 아래로 밀렸다.
+{% endcomment %}
+{% if plain_view %}<div class="shelf-toolbar-slot" style="height:40px" aria-hidden="true"></div>{% endif %}
