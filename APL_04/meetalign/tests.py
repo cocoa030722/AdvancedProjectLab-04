@@ -203,7 +203,7 @@ class PrototypeFlowTests(TestCase):
     def test_host_sees_live_recording_as_the_primary_action_above_the_file_input(self):
         """처음 쓰는 사람이 설명 없이 찾을 수 있게, 강조 색 큰 버튼으로 업로드 칸보다 위에 둔다."""
         r = self.client.get(reverse("meeting_detail", args=[self.meeting.id]))
-        self.assertContains(r, 'id="live-start" class="btn lg"')
+        self.assertContains(r, 'id="live-start" class="btn lg rec-cta"')
         self.assertContains(r, 'formaction="%s"' % reverse("live_start", args=[self.meeting.id]))
         body = r.content.decode()
         self.assertLess(body.index('id="live-start"'), body.index('id="files" type="file"'))
@@ -6662,6 +6662,29 @@ class LiveSessionTests(TestCase):
     def _state(self, session, client=None):
         return (client or self.client).get(self._url("live_state", session)).json()
 
+    def test_the_live_bar_asks_for_the_speaker_count_like_the_meeting_screen(self):
+        """인원 입력이 회의 화면(.speakers-edit)과 같은 모양·같은 문구여야 한다 — 같은 값을 묻는 칸이다."""
+        session = self._start()
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        self.assertIn('class="speakers-edit"', page)
+        self.assertIn("말한 사람", page)
+        self.assertIn("명</label>", page)  # aria-label이 아니라 눈에 보이는 글자로 묻는다
+        self.assertIn('placeholder="자동"', page)
+        self.assertNotIn('placeholder="인원"', page)
+        self.assertIn('max="20"', page)  # max_speakers 컨텍스트를 그대로 쓴다
+        # 회의 화면의 모양은 바뀌지 않는다 — 공용 스타일이 base.html로 옮겨 간 뒤에도 같다.
+        detail = self.client.get(reverse("meeting_detail", args=[self.meeting.id])).content.decode()
+        self.assertIn("말한 사람", detail)
+        # 공용 규칙이 base.html로 옮겨 가도 회의 화면이 같은 모양이어야 한다 — 글자만 보면 규칙이 사라져도 통과한다.
+        self.assertIn(".speakers-edit input { width:64px", detail)
+        # Review Focus 5: 인원 검증은 느슨해지지 않는다. 거절하면 302가 아니라 200으로 에러 화면을 렌더한다.
+        recording = Recording.objects.create(meeting=self.meeting, file=SimpleUploadedFile("r.wav", b"x"),
+                                             status=Recording.STATUS_READY)
+        over = self.client.post(reverse("recording_speakers", args=[self.meeting.id, recording.id]),
+                                {"speaker_count": "21"})
+        self.assertContains(over, "말한 사람 수는 1~20 사이 숫자로 적어 주세요(모르면 비워 두세요).")
+        self.assertIsNone(Recording.objects.get(pk=recording.pk).speaker_count)
+
     # ---- 시작과 권한 ----
 
     def test_viewing_a_just_resumed_session_does_not_pause_it(self):
@@ -7294,24 +7317,92 @@ class LiveSessionTests(TestCase):
         self.assertIn('var PROGRESS = { busy: "판단 중", waiting: "다음 판단까지 대기 중", idle: "입력이 없음" };', page)
         self.assertIn('if (state === "waiting" && a.seconds) label += " · " + a.seconds + "초 남음";', page)
 
-    def test_the_host_sets_the_judging_delay_with_a_slider(self):
+    def test_a_new_ambiguity_flashes_the_screen_edges_for_everyone(self):
+        """회의를 진행하며 화면을 안 보고 있으면 주황 테두리 한 줄로는 놓친다 — 주변시에 걸리게 가장자리를 쓴다."""
+        session = self._start()
+        for client in (self.client, self.member_client):
+            page = client.get(self._url("live_session", session)).content.decode()
+            self.assertIn('id="live-alert"', page)
+            self.assertIn("⚠ 애매한 점", page)  # 빨강만으로 알리지 않는다(적색약)
+            # 1초 폴링마다 다시 그려지는 목록 '밖'에 있어야 애니메이션이 살아남는다.
+            self.assertLess(page.index('id="live-alert"'), page.index('id="live-flags"'))
+            self.assertIn("prefers-reduced-motion", page)
+            self.assertIn("1.5s", page)  # 초당 0.67회 — WCAG 2.3.1(초당 3회) 아래
+            # Review Focus 3: 끝난 세션에서는 울리지 않는다.
+            # 번쩍임 가드는 이번 응답의 status를 봐야 한다. renderFlags는 render가 클로저 status를 갱신하기
+            # 전에 불리므로, 클로저 변수를 읽으면 직전 폴링의 status로 판단한다 — 마지막 분석이 올린 애매한 점과
+            # status="ended"가 같은 응답에 담기면 끝난 세션에서 빨갛게 번쩍인다. 옆의 paintProgress는 이미
+            # status를 인자로 받는 방식으로 이 문제를 풀어 뒀다.
+            self.assertIn('if (fresh.length && sessionStatus !== "ended") flashAlert();', page)
+            self.assertIn("renderFlags(state.flags, state.status)", page)
+
+    def test_the_first_render_does_not_flash_for_ambiguities_that_were_already_there(self):
+        """Review Focus 4 — 입장할 때마다 번쩍이면 알림의 뜻이 없어진다. seenFlags가 null인 첫 렌더는 fresh가 비어 있다."""
+        session = self._start()
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        # 첫 렌더에서 fresh를 비워 두는 가드는 이미 있다. 번쩍임이 그 fresh에 묶여 있어야 의미가 있다 —
+        # 번쩍임을 flags.length 같은 다른 값으로 발동하면 입장할 때마다 울린다.
+        self.assertIn("if (seenFlags) flags.forEach", page)
+        self.assertLess(page.index("if (seenFlags) flags.forEach"), page.index("flashAlert()"))
+        self.assertNotIn("flags.length && ", page)
+
+    def test_the_host_picks_the_judging_interval_from_three_choices(self):
+        """'판단 딜레이 시간' + 초 슬라이더는 뭘 정하는지도, 바꾸면 뭐가 달라지는지도 읽히지 않았다."""
         session = self._start()
         url = self._url("live_control", session)
+        # 서버는 그대로다 — 5초 단위로 맞추고, 팀원은 거절한다.
         self.assertEqual(self.member_client.post(url, {"action": "interval", "seconds": "30"}).status_code, 403)
-        self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "32"}).json()["interval"], 30)  # 5초 단위
+        self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "32"}).json()["interval"], 30)
         self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "999"}).json()["interval"], 60)
         self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "1"}).json()["interval"], 5)
         self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "abc"}).status_code, 400)
+        # 팀원 화면이 진행자를 따라가는 길 — live_state가 analysis.interval을 실어 보내야 paintDelay가 그린다.
         self.client.post(url, {"action": "interval", "seconds": "45"})
         self.assertEqual(self._state(session, client=self.member_client)["analysis"]["interval"], 45)
+        self.client.post(url, {"action": "interval", "seconds": "5"})
         host_page = self.client.get(self._url("live_session", session)).content.decode()
-        self.assertIn("<label for=\"live-delay\">판단 딜레이 시간</label>", host_page)
-        self.assertIn('type="range" id="live-delay" min="5" max="60" step="5"\n        value="45">', host_page)
-        self.assertLess(host_page.index('id="live-delay"'), host_page.index('id="live-flags"'))
-        self.assertIn('<small class="live-delay-note">(딜레이 시간이 너무 짧으면 LLM 한도가 빨리 소모될 수 있습니다)</small>',
-                      host_page)
-        member_page = self.member_client.get(self._url("live_session", session)).content.decode()
-        self.assertIn('value="45" disabled title="진행자가 정해요">', member_page)
+        self.assertIn("AI가 애매한 점을 찾는 간격", host_page)
+        self.assertNotIn("판단 딜레이 시간", host_page)
+        self.assertNotIn('type="range"', host_page)
+        self.assertNotIn("LLM 한도가 빨리 소모될 수 있습니다", host_page)
+        for name, secs, why in (("빠르게", "5", "바로 짚어 주지만 한도가 빨리 줄어요"),
+                                ("보통", "15", "대부분 이걸로 충분해요"),
+                                ("아껴 쓰기", "60", "한도를 아끼지만 늦게 알려 줘요")):
+            self.assertIn(name, host_page)
+            self.assertIn(why, host_page)
+            self.assertIn('value="%s"' % secs, host_page)
+        self.assertIn('value="5" checked', host_page)  # 지금 5초이므로 '빠르게'가 체크된다
+        self.assertLess(host_page.index('id="live-delay-row"'), host_page.index('id="live-flags"'))
+
+    def test_the_tradeoff_sentences_are_readable_enough_to_decide_from(self):
+        """고르면 무엇을 잃는지는 이 문장에만 있다 — 화면에서 가장 안 읽히는 글자면 안 된다.
+
+        --muted(#8a8178)는 흰 배경에서 약 3.8:1, 선택된 줄의 --brand-soft(#e3f4f1)에서는 약 3.4:1로
+        WCAG AA(4.5:1)에 못 미친다. --ink-soft(#44403c)는 약 9.7:1이고, 이 파일의 다른 보조 글자도
+        모두 --ink-soft를 쓴다.
+        """
+        session = self._start()
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        self.assertIn(".live-delay-pick .wh { color:var(--ink-soft)", page)
+        self.assertNotIn(".live-delay-pick .wh { color:var(--muted)", page)
+
+    def test_an_interval_that_is_not_one_of_the_three_choices_is_shown_as_is(self):
+        """Review Focus 1 — 이 변경 전에 슬라이더로 45초를 정한 세션. 체크된 칸이 실제 동작과 달라선 안 된다."""
+        session = self._start()
+        self.client.post(self._url("live_control", session), {"action": "interval", "seconds": "45"})
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        self.assertIn("지금 45초마다", page)
+        self.assertNotIn("checked", page[page.index('id="live-delay-row"'):page.index('id="live-flags"')])
+
+    def test_a_member_cannot_change_the_judging_interval(self):
+        """Review Focus 2 — 팀원 화면은 진행자를 따라 보여 주기만 한다."""
+        session = self._start()
+        self.client.post(self._url("live_control", session), {"action": "interval", "seconds": "60"})
+        page = self.member_client.get(self._url("live_session", session)).content.decode()
+        row = page[page.index('id="live-delay-row"'):page.index('id="live-flags"')]
+        self.assertEqual(row.count("disabled"), 3)
+        self.assertIn("진행자가 정해요", row)
+        self.assertIn('value="60" checked', row)
 
     def test_a_chunk_transcribed_after_pausing_is_judged_without_waiting(self):
         """일시정지를 누를 때 마지막 조각은 아직 전사 중이라, 이어서 녹음할 때까지 '곧 판단해요'에 멈춰 있었다."""
@@ -7925,3 +8016,180 @@ class LiveCaptionAndPauseChunkTests(TestCase):
         # 자막 칸은 애매한 점 대화창보다 위에 있다.
         self.assertLess(page.index('id="live-log"'), page.index('id="live-flags"'))
         self.assertNotIn("caption", self.client.get(self._url("live_state")).json())
+
+
+class BookshelfDesignTests(TestCase):
+    """목록 화면은 원형 책장(_bookshelf.html), 안쪽 화면은 펼친 책 모양이다. 책장은 서버가 그린 목록을 읽어 만들므로,
+    목록의 data-book-*가 맞게 나오는지 본다(스크립트가 없으면 그 목록이 그대로 보인다)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("host", password="pw12345!")
+        self.team = Team.objects.create(name='디자인 "팀" <A>', created_by=self.user)
+        self.team.members.add(self.user)
+        self.client.force_login(self.user)
+
+    def test_my_teams_page_is_a_bookshelf_with_the_title_in_the_middle(self):
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertIn('<body class="shelf-page"', page)
+        self.assertIn('data-bookshelf data-shelf-title="내 팀" data-shelf-sub="팀 1개"', page)
+        self.assertIn('data-book-url="%s"' % reverse("meeting_list", args=[self.team.id]), page)
+        self.assertIn('data-book-title="디자인 &quot;팀&quot; &lt;A&gt;"', page)  # 이름은 그대로 이스케이프된다
+        self.assertIn('<span class="page-title-text">내 팀</span>', page)
+        self.assertIn('var wrap = el("section", "shelf-wrap");', page)
+        self.assertIn(">회의 목록</a>", page)  # 스크립트가 없을 때 쓰는 원래 목록도 그대로 있다
+
+    def test_books_are_picked_by_their_shelf_slot_not_by_the_drawn_book(self):
+        """비스듬한 서가에서 뽑혀 나온 책이나 두꺼운 이웃 책이 뒤쪽 책을 가려 고를 수 없었다 — 브라우저의 3D 판정 대신 칸마다
+        화면에 비친 자리를 재서 마우스와 가로로 가장 가까운 칸을 고른다. 고르는 자리(.book-hit, 링크)는 키보드용이다."""
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertIn('var hit = el("a", "book-hit");', page)
+        self.assertIn('var book = el("span", "book");', page)
+        self.assertIn(".book, .book-hit { pointer-events:none; }", page)  # 3D 판정에 맡기지 않는다
+        self.assertIn("function pickAt(x, y) {", page)  # 화면에 비친 칸 자리로 고른다
+        self.assertIn("var box = hit.getBoundingClientRect();", page)
+        self.assertIn('shelf.addEventListener("click", function (e) {', page)
+
+    def test_the_heavy_effects_are_kept_to_a_few_places(self):
+        """렉 — 뒤를 흐리는 유리 효과는 위쪽 바와 명판에만, 서가 조각은 세 칸씩 묶고, 칸 자리는 재 두고 다시 쓴다."""
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertEqual(page.count("backdrop-filter:blur"), 3)  # 기본 위쪽 바 · 도서관 톤 위쪽 바 · 명판
+        self.assertIn("var PIECE_SLOTS = 3;", page)
+        self.assertIn("if (spotCache && (!tilting || now - spotMeasuredAt < SPOT_REFRESH_MS)) return spotCache;", page)
+        self.assertIn("leaned.forEach(function (i) { nodes[i].style.removeProperty(\"--lean\"); });", page)
+
+    def test_list_view_goes_back_to_the_original_look(self):
+        """'목록으로 보기'는 도서관 배경·UI 없이 원래 화면이다 — 모두 body.shelf-page에 걸려 있어 그것을 뗀다."""
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertIn('document.body.classList.toggle("shelf-page", shelfOn);', page)
+        self.assertIn("body:not(.book-page):not(.shelf-page) .library-scene { display:none; }", page)
+        self.assertIn(".shelf-wrap.list-mode .shelf-toolbar .btn { background:var(--surface);", page)
+
+    def test_list_view_choice_applies_to_every_screen_from_the_server(self):
+        """'목록으로 보기'를 고르면 회의 화면·실시간 회의 등 안쪽 화면도 원래 모양이다. 서버가 쿠키를 보고 처음부터 원래 모양으로
+        보낸다 — 도서관 모양으로 보낸 뒤 스크립트가 바꾸면 색 전환 효과가 돌아 화면을 옮길 때마다 깜빡였다."""
+        meeting = Meeting.objects.create(team=self.team, title="회의", host=self.user)
+        self.assertIn('<body class="book-page"', self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode())
+        self.client.cookies["meetalign_view"] = "list"
+        for url in (reverse("meeting_detail", args=[meeting.id]), reverse("notification_list"), reverse("index"),
+                    reverse("meeting_list", args=[self.team.id])):
+            page = self.client.get(url).content.decode()
+            self.assertIn('<body class=""', page, url)
+            self.assertNotIn('<img class="library-scene"', page, url)  # 배경 그림도 받지 않는다
+        listing = self.client.get(reverse("index")).content.decode()
+        self.assertIn('<div class="shelf-toolbar-slot" style="height:40px" aria-hidden="true"></div>', listing)  # 버튼 자리
+        self.assertIn('document.cookie = "meetalign_view=" + (shelfOn ? "shelf" : "list")', listing)
+        self.client.cookies["meetalign_view"] = "shelf"
+        self.assertIn('<body class="shelf-page"', self.client.get(reverse("index")).content.decode())
+
+    def test_meeting_page_is_an_open_book_spread_with_library_props(self):
+        """도서관 모양의 회의 화면은 펼친 책 두 쪽 — 왼쪽 목차, 오른쪽 본문, 가장자리 인덱스 탭. 부품은 도서관 소품(도서 카드·
+        도장·책갈피 리본·신청서·메모지). 목록으로 보기에서는 목차·탭을 그리지 않는다.
+        부품은 붙여 놓은 포스트잇, 글씨는 필기체, 버튼은 연필로 그린 동그라미·네모다 — 필기체 글꼴은 도서관 모양에서만 받는다."""
+        meeting = Meeting.objects.create(team=self.team, title="기획 회의", host=self.user)
+        Recording.objects.create(meeting=meeting, file=SimpleUploadedFile("회의녹음.wav", b"x"), status=Recording.STATUS_DONE)
+        page = self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode()
+        self.assertIn('<main class="container spread-page">', page)
+        self.assertIn('<aside class="spread-toc" aria-label="이 회의 목차">', page)
+        # 왼쪽 쪽은 다른 기능으로 가는 목차, 오른쪽 쪽은 회의 관리(파일·업로드·설정·삭제). 두 쪽은 같은 틀(머리글·쪽 번호).
+        self.assertIn('<div class="running-head"><span>목차</span><span>디자인 &quot;팀&quot; &lt;A&gt;</span></div>', page)
+        self.assertIn('<div class="running-head"><span>회의 관리</span><span>기획 회의</span></div>', page)
+        self.assertIn('<a class="card-link" href="%s">' % reverse("chat", args=[meeting.id]), page)
+        self.assertIn('<a class="card-link" href="%s">' % reverse("inbox", args=[meeting.id]), page)
+        self.assertIn('<div class="page-number">— 1 —</div>', page)
+        self.assertIn('<div class="page-number">— 2 —</div>', page)
+        self.assertIn('<h2 class="section-title" id="settings">회의 설정</h2>', page)
+        self.assertIn("grid-template-columns:1fr 1fr;", page)  # 두 쪽은 같은 폭
+        self.assertIn(".spread-body .explore-section { display:none; }", page)
+        self.assertIn('<nav class="book-tabs" aria-label="장 바로 가기">', page)
+        self.assertIn('<h2 class="section-title" id="files">', page)
+        self.assertIn('<ul class="plain catalog"', page)
+        self.assertIn('class="request-slip"', page)
+        self.assertIn('content:"회의 자료 신청서"', page)
+        self.assertIn('content:"제" counter(chapter) "장"', page)
+        self.assertIn('<div class="toc-id">', page)  # 회의 이름표 메모
+        self.assertIn("family=Gaegu", page)
+        self.assertIn("--pencil-circle-blue:url(", page)
+        self.assertIn("background-image:var(--pencil-circle-red)", page)
+        self.client.cookies["meetalign_view"] = "list"
+        plain = self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode()
+        self.assertNotIn('<aside class="spread-toc"', plain)
+        self.assertNotIn('<nav class="book-tabs"', plain)
+        self.assertNotIn('class="running-head"', plain)
+        self.assertNotIn('id="settings"', plain)
+        self.assertIn('<section class="explore-section">', plain)  # 원래 화면의 '이 회의 둘러보기'는 그대로
+        self.assertNotIn("family=Gaegu", plain)  # 원래 화면은 필기체 글꼴을 받지 않는다
+        self.assertIn('<body class=""', plain)  # 소품 모양은 body.book-page에만 걸려 원래 모양 그대로다
+
+    def test_meeting_end_moves_into_settings_in_library_view(self):
+        """도서관 모양에서는 회의 종료가 업로드 양식이 아니라 '회의 설정' 장의 메모에 있다. 원래 화면은 그대로 업로드 양식 안."""
+        meeting = Meeting.objects.create(team=self.team, title="기획 회의", host=self.user, record="[결정 사항] 배포")
+        url = reverse("meeting_detail", args=[meeting.id])
+        page = self.client.get(url).content.decode()
+        settings_at = page.index('id="settings"')
+        self.assertIn('<form method="post" class="end-slip">', page)
+        self.assertGreater(page.index('class="end-slip"'), settings_at)
+        self.assertEqual(page.count('value="end"'), 1)
+        self.client.post(url, {"action": "end"})
+        meeting.refresh_from_db()
+        self.assertTrue(meeting.ended)
+        self.assertNotIn('class="end-slip"', self.client.get(url).content.decode())  # 끝난 회의에는 없다
+        meeting.ended = False
+        meeting.save(update_fields=["ended"])
+        self.client.cookies["meetalign_view"] = "list"
+        plain = self.client.get(url).content.decode()
+        self.assertNotIn('class="end-slip"', plain)
+        self.assertEqual(plain.count('value="end"'), 1)
+
+    def test_meeting_sub_pages_use_the_post_it_notebook_in_library_view(self):
+        """회의 안 화면도 포스트잇·필기체·연필 도형 — 도서관 모양에서만, 원래 화면은 그대로."""
+        meeting = Meeting.objects.create(team=self.team, title="기획 회의", host=self.user, record="[결정 사항] 배포")
+        for name in ("summary", "chat", "inbox", "meeting_result"):
+            page = self.client.get(reverse(name, args=[meeting.id])).content.decode()
+            self.assertIn('<main class="container note-page">', page, name)
+            self.assertIn("family=Gaegu", page, name)
+            self.assertIn("--pencil-rect:url(", page, name)
+        self.client.cookies["meetalign_view"] = "list"
+        plain = self.client.get(reverse("summary", args=[meeting.id])).content.decode()
+        self.assertNotIn("family=Gaegu", plain)
+        self.assertIn('<body class=""', plain)
+
+    def test_notifications_page_has_a_back_link(self):
+        page = self.client.get(reverse("notification_list")).content.decode()
+        self.assertIn('<a href="%s" class="crumb-link" id="notifications-back">뒤로 가기</a>' % reverse("index"), page)
+        self.assertIn("history.back();", page)  # 알림을 열기 전 화면으로
+
+    def test_meeting_books_carry_their_marks(self):
+        ended = Meeting.objects.create(team=self.team, title="끝난 회의", host=self.user, ended=True)
+        due = Meeting.objects.create(team=self.team, title="마감 회의", host=self.user,
+                                     deadline=timezone.localdate() + timedelta(days=1))
+        page = self.client.get(reverse("meeting_list", args=[self.team.id])).content.decode()
+        self.assertIn('<body class="shelf-page"', page)
+        self.assertIn('data-shelf-sub="회의 2개"', page)
+        self.assertRegex(page, r'data-book-key="meeting-%d"\s+data-book-badges="종료\|"\s+data-book-flag="" data-book-faded="1"'
+                         % ended.id)
+        self.assertRegex(page, r'data-book-key="meeting-%d"\s+data-book-badges="D-1 마감\|"\s+data-book-flag="due"' % due.id)
+        self.assertNotIn("{#", page)
+
+    def test_logged_in_pages_sit_in_the_gothic_library_scene(self):
+        """도서관 풍경은 정적 SVG 하나다(생성 스크립트: design/gen_library_scene.py). 로그인한 화면에만 깐다."""
+        import xml.dom.minidom
+        path = os.path.join(os.path.dirname(__file__), "static", "meetalign", "library-scene.svg")
+        svg = xml.dom.minidom.parse(path).documentElement
+        self.assertEqual(svg.tagName, "svg")
+        # 움직이는 것은 넣지 않는다 — <img>로 넣은 SVG는 하나만 움직여도 그림 전체를 매 프레임 다시 그려 렉이 걸렸다.
+        self.assertNotIn("animation", open(path, encoding="utf-8").read())
+        self.assertIn('class="library-scene" src="/static/meetalign/library-scene.svg"',
+                      self.client.get(reverse("index")).content.decode())
+        self.client.logout()
+        self.assertNotIn('<img class="library-scene"', self.client.get(reverse("index")).content.decode())
+
+    def test_inner_pages_look_like_an_open_book_and_logged_out_pages_do_not(self):
+        meeting = Meeting.objects.create(team=self.team, title="회의", host=self.user)
+        page = self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode()
+        self.assertIn('<body class="book-page"', page)
+        self.assertIn("body.book-page main.container::before", page)  # 표지
+        self.assertNotIn("data-bookshelf", page)
+        self.client.logout()
+        landing = self.client.get(reverse("index")).content.decode()
+        self.assertIn('<body class="">', landing)
+        self.assertNotIn("shelf-wrap", landing)

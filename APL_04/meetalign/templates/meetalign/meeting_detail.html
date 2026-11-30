@@ -1,4 +1,11 @@
 {% extends "meetalign/base.html" %}
+{% comment %}
+  도서관 모양(서가로 보기)에서는 펼친 책 두 쪽 — 왼쪽 쪽은 목차(_meeting_toc.html), 오른쪽 쪽은 아래 본문, 책 가장자리에는 인덱스
+  탭(_meeting_tabs.html)이 있고, 부품은 도서관 소품 모양이다(_spread_styles.html). 목록으로 보기에서는 목차·탭을 그리지 않고
+  .spread·.spread-body도 아무 모양이 없어 원래 화면 그대로다.
+{% endcomment %}
+{% block container_class %} spread-page{% endblock %}
+{% block head %}{% include "meetalign/_spread_styles.html" %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -19,6 +26,10 @@
   {% endif %}
 </div>
 
+<div class="spread">
+{% if not plain_view %}{% include "meetalign/_meeting_toc.html" %}{% endif %}
+<div class="spread-body">
+{% if not plain_view %}<div class="running-head"><span>회의 관리</span><span>{{ meeting.title }}</span></div>{% endif %}
 <div class="card elevated">
   {% if meeting.is_due_tomorrow %}
   <div class="notice">
@@ -29,7 +40,7 @@
   {% if error %}<div class="error">{{ error|linebreaksbr }}</div>{% endif %}
   {% if live_banner %}
   {# 진행자에게는 일시정지일 때만, 팀원에게는 녹음 중·일시정지일 때 띄운다(views._participant_context). 일시정지면 점이 깜빡이지 않는다. #}
-  <div class="notice" style="border-color:var(--danger);background:var(--surface)" data-live-banner>
+  <div class="notice notice-live" style="border-color:var(--danger);background:var(--surface)" data-live-banner>
     <span class="record-dot{% if live_paused %} paused{% endif %}" style="flex:0 0 auto;margin-top:6px"></span>
     {% if live_paused %}
     <span><b>실시간 회의 일시정지</b> — {% if meeting.host_id == user.id %}녹음이 멈춰 있어요. 이어서 녹음하거나 녹음을 종료해 주세요.{% else %}진행자가 녹음을 잠시 멈췄어요.{% endif %}
@@ -79,8 +90,8 @@
 
   {% if meeting.recordings.all %}
     {# 이 회의에 등록된 파일 전부 — 실시간 녹음을 끝내며 합친 녹음과, 아래에서 골라 제출한 녹음·텍스트 파일. 줄마다 종류를 붙인다. #}
-    <h2 class="section-title">회의 파일 ({{ meeting.recordings.count }})</h2>
-    <ul class="plain" style="margin-bottom:8px">
+    <h2 class="section-title" id="files">회의 파일 ({{ meeting.recordings.count }})</h2>
+    <ul class="plain catalog" style="margin-bottom:8px">
     {% for rec in meeting.recordings.all %}
       <li class="item" style="flex-direction:column;align-items:stretch;gap:12px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
@@ -142,9 +153,9 @@
     </div>
     {% if meeting.record %}<div class="row" style="margin-top:12px"><a class="btn secondary" href="{% url 'summary' meeting.id %}">회의록 보기</a></div>{% endif %}
   {% else %}
-  <h2 class="section-title">회의 파일 올리기</h2>
+  <h2 class="section-title" id="upload">회의 파일 올리기</h2>
   {% if stt_status %}<p class="muted" style="margin:-4px 0 10px">{{ stt_status }}</p>{% endif %}
-  <form method="post" enctype="multipart/form-data">{% csrf_token %}
+  <form method="post" enctype="multipart/form-data" class="request-slip">{% csrf_token %}
     {% comment %}
       실시간 녹음이 이 화면의 주요 행동이다 — 파일 업로드보다 위에, 더 크고 강조 색으로 둔다. 누르면 실시간 세션
       화면으로 넘어가 녹음하며 바로 전사하고, 애매한 점을 회의 중에 짚는다(meetalign.live). 진행자만 시작할 수 있고,
@@ -152,12 +163,12 @@
     {% endcomment %}
     <div class="record-cta">
       {% if meeting.host_id == user.id %}
-      <button type="submit" id="live-start" class="btn lg" formaction="{% url 'live_start' meeting.id %}" formnovalidate>
+      <button type="submit" id="live-start" class="btn lg rec-cta" formaction="{% url 'live_start' meeting.id %}" formnovalidate>
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6"/></svg>
         {% if live_started %}실시간 녹음 이어가기{% else %}실시간 녹음 시작{% endif %}
       </button>
       {% elif live_active %}
-      <a id="live-join" class="btn lg" href="{% url 'live_session' meeting.id live_active.id %}">실시간 회의 참여하기</a>
+      <a id="live-join" class="btn lg rec-cta" href="{% url 'live_session' meeting.id live_active.id %}">실시간 회의 참여하기</a>
       {% endif %}
     </div>
     <p class="muted" style="margin:-4px 0 12px">{% if meeting.host_id == user.id %}녹음하면서 바로 글로 옮기고, 애매한 부분을 회의 중에 짚어 줍니다. 마이크는 localhost 또는 https 주소에서만 동작합니다.{% elif live_active and not live_started %}진행자가 실시간 회의를 열었어요. 녹음이 시작되면 들어가서 회의 기록과 애매한 점을 함께 볼 수 있어요.{% elif live_active %}진행자가 실시간으로 녹음 중입니다. 들어가면 전사 내용과 애매한 점을 함께 볼 수 있어요.{% else %}실시간 녹음은 진행자가 시작합니다. 녹음이나 텍스트 파일은 아래 파일 칸에서 올릴 수 있어요.{% endif %}</p>
@@ -180,8 +191,9 @@
       {# 회의록이 만들어지기 전에는 볼 것도 끝낼 것도 없다 — 제출(회의록 만들기)을 거친 뒤에만 둘 다 보인다. #}
       {% if meeting.record %}
       <a class="btn secondary" href="{% url 'summary' meeting.id %}">회의록 보기</a>
-      <button name="action" value="end" class="secondary"
-        onclick="return confirm('회의를 종료할까요? 종료 후에는 녹음 업로드와 익명 질문이 막힙니다.');">회의 종료</button>
+      {# 도서관 모양에서는 회의 종료가 아래 '회의 설정' 장으로 간다. #}
+      {% if plain_view %}<button name="action" value="end" class="secondary"
+        onclick="return confirm('회의를 종료할까요? 종료 후에는 녹음 업로드와 익명 질문이 막힙니다.');">회의 종료</button>{% endif %}
       {% endif %}
     </div>
   </form>
@@ -194,10 +206,6 @@
     .upload-stack .item-main { flex:1 1 auto; }
     .upload-stack .remove { width:auto; padding:2px 9px; line-height:1.4; border-radius:6px; flex:0 0 auto; }
     .badge.kind { background:var(--surface-sunken); color:var(--ink-soft); }
-    .speakers-edit { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin-top:6px; font-size:.82rem; color:var(--ink-soft); }
-    .speakers-edit label { display:inline-flex; align-items:center; gap:4px; margin:0; font-weight:600; }
-    .speakers-edit input { width:64px; padding:3px 6px; margin:0; }
-    .speakers-edit .muted { font-size:.78rem; }
   </style>
   <script>
   // 파일 칸(data-upload-stack)마다 고른 파일을 목록에 쌓는다. 브라우저 기본 동작은 새로 고르면 앞서 고른 파일을
@@ -323,8 +331,10 @@
   {% endif %}
 </div>
 
-<h2 class="section-title">이 회의 둘러보기</h2>
-<ul class="plain">
+{# 도서관 모양에서는 이 목록이 왼쪽 쪽(목차)으로 간다 — 여기서는 감춘다(_spread_styles.html). #}
+<section class="explore-section">
+<h2 class="section-title" id="explore">이 회의 둘러보기</h2>
+<ul class="plain catalog">
   {# 결정 확인. 회의록이 완성된 회의에서만 보인다. 진행자는 확정 화면, 팀원은 확인 화면. #}
   {% if meeting.processing_status == "done" %}
   <li class="item">
@@ -367,8 +377,23 @@
     <a class="btn sm secondary" href="{% url 'inbox' meeting.id %}">열기</a>
   </li>
 </ul>
+</section>
+{% comment %}
+  회의 설정 — 도서관 모양에서는 회의 종료(누구나, 회의록이 생긴 뒤 종료 전까지)·참석자·삭제(진행자만)를 한 장에 모은다.
+  회의 종료는 업로드 양식과 같은 action=end로 보낸다 — 등록만 해 둔 녹음도 함께 처리하고 남은 실시간 세션을 끝낸다(views).
+{% endcomment %}
+{% if not plain_view %}
+{% if meeting.host_id == user.id or meeting.record and not meeting.ended %}<h2 class="section-title" id="settings">회의 설정</h2>{% endif %}
+{% if meeting.record and not meeting.ended %}
+<form method="post" class="end-slip">{% csrf_token %}
+  <div class="end-slip-text"><b>회의 마치기</b><span class="muted">종료하면 녹음 업로드와 익명 질문이 막히고, 등록해 둔 녹음은 회의록에 함께 들어갑니다.</span></div>
+  <button name="action" value="end" class="secondary"
+    onclick="return confirm('회의를 종료할까요? 종료 후에는 녹음 업로드와 익명 질문이 막힙니다.');">회의 종료</button>
+</form>
+{% endif %}
+{% endif %}
 {% if meeting.host_id == user.id %}
-<details class="card" style="margin-top:28px">
+<details class="card" id="participants" style="margin-top:28px">
   <summary style="cursor:pointer;font-weight:700">참석자 · 결정 알림 받는 사람 ({{ participant_ids|length }}명)</summary>
   <form method="post">{% csrf_token %}
     {% include "meetalign/_participant_picker.html" %}
@@ -383,4 +408,8 @@
   </button>
 </form>
 {% endif %}
+{% if not plain_view %}<div class="page-number">— 2 —</div>{% endif %}
+</div>{# .spread-body #}
+</div>{# .spread #}
+{% if not plain_view %}{% include "meetalign/_meeting_tabs.html" %}{% endif %}
 {% endblock %}

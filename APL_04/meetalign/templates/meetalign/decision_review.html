@@ -1,5 +1,6 @@
 {% extends "meetalign/base.html" %}
-{% block head %}{% if compiling %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+{% block container_class %} note-page{% endblock %}
+{% block head %}{% include "meetalign/_note_styles.html" %}{% if compiling %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>

@@ -1,0 +1,50 @@
+{% comment %}
+  회의 화면의 왼쪽 쪽(목차) — 도서관 모양(서가로 보기)일 때만 그린다(meeting_detail.html). 이 회의의 다른 기능(회의록·
+  결정 확인·대화·익명 대화창·실시간 회의)으로 가는 길이다. 파일 올리기·회의 삭제 같은 제어는 오른쪽 쪽(회의 관리)에 있다.
+  오른쪽 쪽과 같은 틀(머리글·장 제목·도서 카드·쪽 번호)을 쓴다 — _spread_styles.html.
+{% endcomment %}
+<aside class="spread-toc" aria-label="이 회의 목차">
+  <div class="running-head"><span>목차</span><span>{{ meeting.team.name }}</span></div>
+  <a class="toc-back" href="{% url 'meeting_list' meeting.team_id %}">← {{ meeting.team.name }}</a>
+  <div class="toc-id">
+  <div class="toc-title">{{ meeting.title }}</div>
+  <div class="toc-meta">{{ meeting.created_at|date:"Y.m.d" }} 시작{% if meeting.deadline %} · 마감 {{ meeting.deadline|date:"Y.m.d" }}{% endif %}</div>
+  <div class="toc-stamps">
+    {% if meeting.ended %}<span class="stamp stamp-gray">종료</span>{% endif %}
+    {% if meeting.is_due_tomorrow %}<span class="stamp stamp-red">마감 D-1</span>{% endif %}
+    {% if live_banner %}<span class="stamp stamp-red">{% if live_paused %}일시정지{% else %}녹음 중{% endif %}</span>{% endif %}
+    {% if meeting.processing_status == "done" %}<span class="stamp stamp-green">회의록 완성</span>{% endif %}
+  </div>
+  </div>
+
+  <h2 class="section-title">이 회의 둘러보기</h2>
+  <ul class="plain catalog">
+    {% if meeting.record %}
+    <li class="item"><a class="card-link" href="{% url 'summary' meeting.id %}">
+      <span class="item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>
+      <span class="item-text"><span class="title">회의록</span><span class="meta">정리된 회의록과 녹취 원문을 봅니다</span></span>
+      <span class="card-go" aria-hidden="true">›</span></a></li>
+    {% endif %}
+    {% if meeting.processing_status == "done" %}
+    <li class="item"><a class="card-link" href="{% if meeting.host_id == user.id %}{% url 'decision_review' meeting.id %}{% else %}{% url 'decision_ack' meeting.id %}{% endif %}">
+      <span class="item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h10M4 17h7"/><path d="m17 15 2 2 3-3"/></svg></span>
+      <span class="item-text"><span class="title">결정 확인</span><span class="meta">{% if meeting.host_id == user.id %}결정을 정리하고 모호한 항목을 확정해 공개합니다{% else %}공개된 결정과 그 근거가 된 원문을 봅니다{% endif %}</span></span>
+      <span class="card-go" aria-hidden="true">›</span></a></li>
+    {% endif %}
+    {% if live_active %}
+    <li class="item"><a class="card-link" href="{% url 'live_session' meeting.id live_active.id %}">
+      <span class="item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6"/></svg></span>
+      <span class="item-text"><span class="title">실시간 회의</span><span class="meta">{% if not live_started %}녹음 시작 전{% elif live_paused %}일시정지 중{% else %}녹음 중{% endif %} · 회의 기록과 애매한 점을 봅니다</span></span>
+      <span class="card-go" aria-hidden="true">›</span></a></li>
+    {% endif %}
+    <li class="item"><a class="card-link" href="{% url 'chat' meeting.id %}">
+      <span class="item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.4 8.4 0 0 1-8.9 8.4 8.6 8.6 0 0 1-3.7-.8L3 20l1-5a8.5 8.5 0 0 1-1-4.1A8.4 8.4 0 0 1 11.9 2a8.4 8.4 0 0 1 9 8.4Z"/></svg></span>
+      <span class="item-text"><span class="title">LLM과의 대화</span><span class="meta">회의 내용에 대해 LLM과 대화합니다</span></span>
+      <span class="card-go" aria-hidden="true">›</span></a></li>
+    <li class="item"><a class="card-link" href="{% url 'inbox' meeting.id %}">
+      <span class="item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></span>
+      <span class="item-text"><span class="title">익명 대화창</span><span class="meta">{% if meeting.host_id == user.id %}팀원들의 익명 질문을 확인하고 답합니다{% else %}주최자에게 익명으로 묻고 답변을 봅니다{% endif %}</span></span>
+      <span class="card-go" aria-hidden="true">›</span></a></li>
+  </ul>
+  <div class="page-number">— 1 —</div>
+</aside>

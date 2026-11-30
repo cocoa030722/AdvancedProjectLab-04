@@ -1,0 +1,621 @@
+{% comment %}
+  곡선 서가 — 목록 화면('내 팀', 팀의 회의 목록)에서 항목을 책으로 꽂아 두고 골라서 들어가게 한다.
+
+  목록은 지금처럼 서버가 그린다(data-bookshelf를 붙인 <ul>, 항목마다 data-book-*). 이 스크립트가 그 목록을 읽어
+  서가를 만들고 목록은 감춘다 — 스크립트가 없거나 '목록으로 보기'를 고르면 원래 목록이 그대로 보여, 목록의 버튼·링크가
+  모두 그대로 동작한다.
+
+  <ul data-bookshelf data-shelf-title="제목" data-shelf-sub="부제">
+    <li data-book-url="열 주소" data-book-title="책 이름" data-book-meta="한 줄 정보" data-book-key="색을 고를 값"
+        data-book-badges="종료|D-1 마감" data-book-flag="notice|due" data-book-faded="1"
+        data-book-extra-url="다른 주소" data-book-extra-label="그 버튼 이름">
+
+  3D 구성 — 보는 사람을 감싸듯 휘어진 서가(원통의 일부)를 조금 위에서 내려다본다. 그래서 서가가 화면 아래쪽에 완만한
+  곡선으로 놓이고, 양 끝의 책은 가까워 조금 크게 보인다.
+  - 책은 똑바로 선 상자다(앞면=책등, 양옆=표지, 위=종이). 서가 판(윗면·앞 모서리)과 뒷벽도 칸마다 조각으로 이어 붙였다.
+  - 책을 고르면 위로 들어 올려지며(탄력 있게) 살짝 기울고 책등에 빛이 스친다. 빈자리에는 서가 뒷벽이 보인다.
+  - 위쪽 빈 공간의 명판: 평소에는 화면 제목, 책을 고르면 그 책의 정보와 '열기'. 내용이 바뀔 때 부드럽게 넘어간다.
+  - 손가락: 한 번 눌러 들어 올리고 한 번 더 눌러 들어간다. 책이 서가에 다 안 들어가면 옆으로 넘긴다(휠·옆으로 끌기·
+    ◀ ▶·방향키).
+  - 3D가 납작해지지 않게 책에는 filter를 쓰지 않는다(종료된 회의의 바랜 색은 표지 색을 섞어 만든다).
+  - 움직임 줄이기 설정이면 기울기·꽂히는 연출을 끈다.
+{% endcomment %}
+<style>
+  /* 화면 전체를 쓰는 장면 — 가로는 끝에서 끝까지, 세로는 머리말 아래 남은 높이를 다 쓴다(스크립트가 잰다). */
+  .shelf-wrap { position:relative; margin:0; max-width:none; }
+  .shelf-toolbar { position:absolute; top:10px; right:max(16px, calc((100% - 1080px) / 2 + 24px)); z-index:5; }
+  /* 목록으로 보는 중에는 도서관 배경·UI 없이 원래 화면이다(setView가 body의 shelf-page를 뗀다). 버튼도 원래 모양으로 목록 위
+     한 줄에 둔다(목록의 첫 항목을 가리지 않게). */
+  .shelf-wrap.list-mode .shelf-toolbar { position:static; display:flex; justify-content:flex-end; align-items:center;
+    height:32px; margin:0 0 8px; padding:0; }
+  .shelf-wrap.list-mode .shelf-toolbar .btn { background:var(--surface); color:var(--ink-soft); border:1px solid var(--line); }
+  .shelf-toolbar .btn { font-size:.82rem; background:var(--glass-solid, rgba(24,26,30,.84)); color:var(--glass-ink, #f3efe8);
+    border:1px solid var(--glass-line, rgba(255,255,255,.16)); }
+  .shelf { position:relative; width:100%; height:var(--stage-h, 560px); margin:0 auto; overflow:hidden;
+    perspective:var(--persp, 1200px); perspective-origin:50% 8%;
+    touch-action:pan-y; user-select:none; -webkit-user-select:none;
+    --ease-out:cubic-bezier(.2,.8,.2,1); --ease-spring:cubic-bezier(.34,1.5,.55,1); }
+  /* 장면 조명 — 위에서 내려오는 은은한 조명, 양옆 그늘, 아래 바닥 그림자. 서가가 배경 열람실과 한 장면으로 이어지게. */
+  .shelf::before { content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
+    background:radial-gradient(ellipse 55% 70% at 50% 0%, rgba(255,240,215,.16), rgba(255,235,200,.04) 55%, transparent 75%); }
+  .shelf::after { content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
+    background:
+      linear-gradient(90deg, rgba(16,17,20,.6) 0, rgba(16,17,20,0) 14%, rgba(16,17,20,0) 86%, rgba(16,17,20,.6) 100%),
+      linear-gradient(0deg, rgba(16,17,20,.75) 0, rgba(16,17,20,0) calc(100% - var(--base-y) + 4px)); }
+  .shelf-stage { position:absolute; inset:0; transform-style:preserve-3d;
+    transform:rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg)); transform-origin:50% 70%; }
+  /* 서가 — 아래쪽 기준선(--base-y)에 놓인 3D 무리. 조각마다 자리(각도)는 스크립트가 정한다. */
+  /* 서가 전체를 옆으로 돌려(--yaw) 비스듬히 세운다 — 한쪽 끝은 멀어지고 다른 쪽은 다가와, 책의 옆면과 두께가 보인다. */
+  .arc { position:absolute; left:50%; top:var(--base-y); width:0; height:0; transform-style:preserve-3d;
+    transform:translateX(var(--arc-x, 0px)) rotateY(var(--yaw, -20deg)); }
+  .arc > * { position:absolute; left:0; top:0; transform-style:preserve-3d; }
+  .wall, .board, .edge { pointer-events:none; }
+  /* 조각마다 자리: 원통의 중심(앞쪽 --rc)을 축으로 --phi만큼 돈 뒤 원통 면으로 나간다 — 모두 가운데(보는 쪽)를 향한다. */
+  /* 뒷벽(짙은 회색 패널) — 위로 갈수록 투명해져 뒤의 열람실 속으로 사라진다. 판·앞 모서리는 밝은 오크. */
+  .wall { width:var(--seg-w); height:var(--wall-h); margin-left:calc(var(--seg-w) / -2); top:calc(var(--wall-h) * -1);
+    transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1 - var(--bd) - 2px));
+    background:linear-gradient(180deg, rgba(36,38,42,0) 0%, rgba(36,38,42,.72) 30%, #2b2d31 58%, #34363b 100%); }
+  .board { width:var(--seg-w); height:calc(var(--bd) + var(--lip)); margin-left:calc(var(--seg-w) / -2); transform-origin:50% 0;
+    transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1 + var(--lip))) rotateX(-90deg);
+    background:linear-gradient(0deg, #e6caa2, #d3b288 70%, #bf9b70),
+      repeating-linear-gradient(90deg, rgba(0,0,0,.04) 0 3px, rgba(255,255,255,.05) 3px 11px); }
+  .edge { width:var(--seg-w); height:var(--edge-h); margin-left:calc(var(--seg-w) / -2);
+    transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1 + var(--lip)));
+    background:linear-gradient(180deg, #f3dfc0 0, #dcbd93 14%, #c3a074 70%, #977654 100%);
+    box-shadow:0 18px 26px -14px rgba(0,0,0,.6); }
+
+  /* 명판 — 위쪽 빈 공간에 가는 와이어로 매단 유리 안내판. 평소에는 화면 제목, 책을 고르면 그 책의 정보. */
+  .shelf-plaque { position:absolute; left:50%; top:var(--plaque-top); width:min(480px, 84%); transform:translateX(-50%);
+    padding:clamp(14px, 2.4vw, 22px) clamp(16px, 3vw, 30px); border-radius:16px; text-align:center; z-index:2;
+    color:var(--glass-ink, #f3efe8); --muted:var(--glass-muted, #c9c2b6); --ink:var(--glass-ink, #f3efe8); --ink-soft:#e4ddd1;
+    background:var(--glass, rgba(22,24,28,.62)); backdrop-filter:blur(16px) saturate(1.2);
+    border:1px solid var(--glass-line, rgba(255,255,255,.16));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.1), 0 28px 50px -22px rgba(0,0,0,.85); }
+  .shelf-plaque .btn { background:var(--sand, #ecdcbc); color:#1f2125; border:1px solid var(--sand-dark, #d6c29b);
+    box-shadow:0 8px 20px -12px rgba(0,0,0,.8); }
+  .shelf-plaque .btn.secondary { background:rgba(255,255,255,.08); color:var(--glass-ink, #f3efe8);
+    border-color:var(--glass-line, rgba(255,255,255,.16)); box-shadow:none; }
+  .shelf-plaque .btn:disabled { opacity:.4; }
+  .shelf-plaque .badge { background:rgba(255,255,255,.1); color:var(--glass-ink, #f3efe8);
+    box-shadow:inset 0 0 0 1px var(--glass-line, rgba(255,255,255,.16)); }
+  .shelf-plaque::before, .shelf-plaque::after { content:""; position:absolute; top:-80px; width:1px; height:80px;
+    background:linear-gradient(180deg, transparent, rgba(220,224,230,.7)); }
+  .shelf-plaque::before { left:22%; }
+  .shelf-plaque::after { right:22%; }
+  .plaque-content { transition:opacity .3s var(--ease-out), transform .42s var(--ease-out); }
+  .plaque-content.entering { opacity:0; transform:translateY(8px); }
+  .shelf-plaque .shelf-title { font-size:clamp(1.1rem, 3.4vw, 1.8rem); font-weight:800; letter-spacing:-.02em; line-height:1.25;
+    word-break:keep-all; overflow-wrap:anywhere; }
+  .shelf-plaque .shelf-sub { margin-top:4px; font-size:.9rem; color:var(--muted); font-weight:600; }
+  .shelf-plaque .shelf-hint { margin-top:8px; font-size:.8rem; color:var(--muted); }
+  .shelf-plaque .shelf-empty { margin-top:8px; font-size:.86rem; color:var(--ink-soft); line-height:1.5; }
+  .shelf-plaque .shelf-book-title { font-size:clamp(1rem, 3vw, 1.4rem); font-weight:800; line-height:1.3; word-break:keep-all;
+    overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .shelf-plaque .shelf-book-meta { margin-top:4px; font-size:.86rem; color:var(--muted); }
+  .shelf-plaque .shelf-badges { margin-top:6px; display:flex; gap:4px; flex-wrap:wrap; justify-content:center; }
+  .shelf-plaque .shelf-actions { margin-top:10px; display:flex; gap:6px; flex-wrap:wrap; justify-content:center; }
+  .shelf-plaque .shelf-actions .btn { font-size:.84rem; padding:6px 16px; }
+  .shelf-plaque .shelf-nav { margin-top:8px; display:flex; gap:8px; justify-content:center; align-items:center; }
+  .shelf-plaque .shelf-nav button { width:auto; padding:3px 11px; font-size:.85rem; border-radius:999px; }
+  .shelf-plaque .shelf-nav .count { font-size:.78rem; color:var(--muted); min-width:5.5em; }
+
+  /* 책 — 두께가 있는 상자(책등 폭 --bw, 깊이 --bd). 아래 가운데가 서가 판 위에 닿는다. 옆 책을 뽑으면 그쪽으로 살짝
+     기댄다(--lean). */
+  .book { position:absolute; left:0; transform-style:preserve-3d;
+    width:var(--bw); height:var(--bh); margin-left:calc(var(--bw) / -2); top:calc(var(--bh) * -1);
+    transform-origin:50% 100%; text-decoration:none; outline:none; color:var(--ink-on, #fff);
+    transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1)) rotateZ(var(--lean, 0deg));
+    transition:transform .8s var(--ease-out); }
+  .book .face { position:absolute; left:0; top:0; }
+  .book .front { width:100%; height:100%; border-radius:2px 2px 1px 1px; overflow:hidden;
+    display:flex; align-items:center; justify-content:center;
+    background:
+      linear-gradient(180deg, transparent 6.5%, rgba(255,255,255,.42) 6.5%, rgba(255,255,255,.42) 7.8%, transparent 7.8%,
+        transparent 9.6%, rgba(255,255,255,.22) 9.6%, rgba(255,255,255,.22) 10.2%, transparent 10.2%,
+        transparent 89.8%, rgba(255,255,255,.22) 89.8%, rgba(255,255,255,.22) 90.4%, transparent 90.4%,
+        transparent 92.2%, rgba(255,255,255,.42) 92.2%, rgba(255,255,255,.42) 93.5%, transparent 93.5%),
+      linear-gradient(90deg, rgba(0,0,0,.3) 0%, rgba(255,255,255,.16) 24%, rgba(255,255,255,.04) 48%, rgba(0,0,0,.08) 72%, rgba(0,0,0,.34) 100%),
+      var(--cover, #0f766e);
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.18);
+    transition:box-shadow .5s var(--ease-out); }
+  /* 고르면 책등에 빛이 한 번 스친다. */
+  .book .front::after { content:""; position:absolute; inset:-30% -80%; pointer-events:none;
+    background:linear-gradient(100deg, transparent 40%, rgba(255,255,255,.45) 50%, transparent 60%); transform:translateY(-130%); }
+  .book.is-active .front::after { transition:transform 1s var(--ease-out) .1s; transform:translateY(130%); }
+  /* 양옆(표지 판)과 위(종이). 앞면 가장자리에서 깊이 --bd만큼 뒤로 뻗고, 바깥을 향한다. */
+  .book .side { width:var(--bd); height:100%; background:linear-gradient(90deg, rgba(0,0,0,.2), rgba(0,0,0,.42)), var(--cover, #0f766e); }
+  .book .side.left { left:calc(var(--bd) * -1); transform-origin:100% 50%; transform:rotateY(-90deg); }
+  .book .side.right { left:100%; transform-origin:0 50%; transform:rotateY(90deg);
+    background:linear-gradient(90deg, rgba(0,0,0,.36), rgba(0,0,0,.52)), var(--cover, #0f766e); }
+  .book .top { width:100%; height:var(--bd); top:calc(var(--bd) * -1); transform-origin:50% 100%; transform:rotateX(90deg);
+    background:linear-gradient(90deg, var(--cover) 0 12%, transparent 12% 88%, var(--cover) 88%),
+      repeating-linear-gradient(0deg, #f4ebd8 0 1px, #e0d3b8 1px 2px), #efe5cf; }
+  .book .label { writing-mode:vertical-rl; text-orientation:mixed; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    max-height:76%; font-size:var(--bfs); font-weight:700; letter-spacing:.04em; line-height:1; pointer-events:none;
+    text-shadow:0 1px 0 rgba(0,0,0,.25); }
+  /* 뽑아 든 책 — 책 깊이의 절반 넘게 서가에서 앞으로 미끄러져 나오며 비스듬히 돌고(--yank), 윗부분이 보는 쪽으로 기운다.
+     조금 들리기도 한다. 탄력 있게. */
+  .book.is-active { transition:transform .7s var(--ease-spring);
+    transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1 + var(--bd) * .62))
+      translateY(calc(var(--bh) * -.05)) rotateY(var(--yank, -14deg)) rotateX(-6deg); }
+  .book.is-active .front { box-shadow:inset 0 0 0 1px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.25),
+    0 0 0 2px rgba(255,244,220,.75), 0 22px 26px -10px rgba(0,0,0,.65); }
+  /* 고르는 자리 — 책이 꽂혀 있던 칸(책 폭+간격) 그대로 고정된 보이지 않는 영역(링크). 마우스로 고르는 것은 브라우저의 3D
+     판정에 맡기지 않는다 — 서가가 비스듬하고 책이 두꺼워, 뽑혀 나온 책이나 이웃 책의 옆면이 그려지는 순서에 따라 뒤쪽 책이
+     골라지지 않았다. 스크립트가 칸마다 화면에 비친 자리를 재서 마우스와 가로로 가장 가까운 칸을 고른다(pickAt). 그래서
+     보이는 책도 고르는 자리도 마우스를 받지 않는다. 고르는 자리는 키보드 초점(Tab·방향키·Enter)과 화면 읽기용이다. */
+  .book, .book-hit { pointer-events:none; }
+  .book-hit { position:absolute; left:0; width:var(--pitch); height:var(--hit-h); margin-left:calc(var(--pitch) / -2);
+    top:calc(var(--hit-h) * -1); transform-origin:50% 100%; outline:none; border-radius:4px;
+    transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1 + 1px)); }
+  .book-hit.off { pointer-events:none; visibility:hidden; }
+  .book-hit:focus-visible { box-shadow:0 0 0 3px #fff, 0 0 0 5px var(--brand); }
+  /* 넘겨 놓은 범위 밖의 책 — 서가 끝에서 사라진다. */
+  .book.off { pointer-events:none; opacity:0; visibility:hidden;
+    transition:transform .55s var(--ease-out), opacity .3s, visibility 0s .55s; }
+  /* 처음 열 때 — 책이 앞에서 비스듬히 날아와 한 권씩 서가에 밀어 넣어진다. */
+  .shelf.intro .book { transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1 + var(--bd) * 2.6))
+    translateY(calc(var(--bh) * -.25)) rotateY(-28deg) rotateX(-10deg); visibility:hidden; }
+  .shelf.intro-run .book:not(.off) { transition:transform 1s var(--ease-spring) calc(var(--i) * 45ms), visibility 0s calc(var(--i) * 45ms); }
+  /* 책갈피 — 결정 알림(빨강)·D-1 마감(주황). 책 위에서 늘어진다. */
+  .book .ribbon { position:absolute; top:-12px; left:50%; width:9px; height:22px; margin-left:-4.5px; transform:translateZ(1px);
+    clip-path:polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%); pointer-events:none; }
+  .book .ribbon.notice { background:var(--pending); }
+  .book .ribbon.due { background:var(--accent); }
+  /* 서가가 켜져 있으면 머리말의 제목은 명판으로 옮긴다(화면 읽기용으로는 남긴다). */
+  .shelf-on .page-title-text { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .shelf-on [data-bookshelf] { display:none; }
+  @media (prefers-reduced-motion: reduce) {
+    .book, .book.is-active, .book.off, .plaque-content, .book.is-active .front::after { transition:none !important; }
+    .shelf.intro .book { transform:translateZ(var(--rc)) rotateY(var(--phi)) translateZ(calc(var(--rc) * -1)); visibility:visible; }
+  }
+</style>
+<script>
+(function () {
+  var source = document.querySelector("[data-bookshelf]");
+  if (!source || !window.CSS || !CSS.supports("transform-style", "preserve-3d")) return;  // 오래된 브라우저는 원래 목록
+  var VIEW_KEY = "meetalign.shelf.view";
+  var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // 책 표지 색 — 현대적인 무채색과 차분한 색에 앱의 청록·주황을 섞었다. 같은 항목은 늘 같은 색이다.
+  var COVERS = [["#f1ede6", "#2b2d31"], ["#2b2d31", "#f1ede6"], ["#3c4a5c", "#fff"], ["#7f8f86", "#fff"], ["#b5806a", "#fff"],
+                ["#d9c7a6", "#2b2d31"], ["#5c6f86", "#fff"], ["#0f766e", "#fff"], ["#c48f6a", "#fff"], ["#9aa3ad", "#1f2125"],
+                ["#4a4e57", "#fff"], ["#a8b8a3", "#1f2125"], ["#e8d4b8", "#2b2d31"], ["#ea580c", "#fff"]];
+
+  function hash(text) {
+    var h = 2166136261;
+    for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  // 종료된 회의의 바랜 표지 — filter를 쓰면 3D가 납작해져서 색을 직접 섞는다.
+  function fade(hex) {
+    var n = parseInt(hex.slice(1), 16), gray = [150, 142, 132], t = 0.6;
+    var rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(function (c, i) { return Math.round(c * (1 - t) + gray[i] * t); });
+    return "rgb(" + rgb.join(",") + ")";
+  }
+  var items = Array.prototype.map.call(source.querySelectorAll("li[data-book-url]"), function (li) {
+    var d = li.dataset;
+    return {
+      url: d.bookUrl, title: d.bookTitle || "", meta: d.bookMeta || "", key: d.bookKey || d.bookTitle || d.bookUrl,
+      badges: (d.bookBadges || "").split("|").filter(Boolean), flag: d.bookFlag || "", faded: d.bookFaded === "1",
+      extraUrl: d.bookExtraUrl || "", extraLabel: d.bookExtraLabel || ""
+    };
+  });
+  var emptyLi = source.querySelector("li.empty");
+  var emptyText = emptyLi ? emptyLi.textContent.trim() : "";
+
+  // ---- 화면 만들기 ----
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  var wrap = el("section", "shelf-wrap");
+  wrap.setAttribute("aria-label", source.dataset.shelfTitle || "목록");
+  var toolbar = el("div", "shelf-toolbar");
+  var toggle = el("button", "btn sm ghost");
+  toggle.type = "button";
+  toolbar.appendChild(toggle);
+  var shelf = el("div", "shelf" + (reduceMotion ? "" : " intro"));
+  var stage = el("div", "shelf-stage");
+  var arc = el("div", "arc");
+  var books = el("div", "shelf-books");
+  books.setAttribute("role", "list");
+  var plaque = el("div", "shelf-plaque");  // 책마다 이름·정보를 달아 두어 화면 읽기는 책에서 읽는다(명판을 따로 읽히면 겹친다)
+  stage.appendChild(arc);
+  shelf.append(stage, plaque);
+  wrap.append(toolbar, shelf);
+  // 목록으로 보는 중이면 서버가 버튼 자리를 비워 두었다(_shelf_toolbar_slot.html) — 그 자리에 넣어 목록이 밀리지 않게.
+  var slot = document.querySelector(".shelf-toolbar-slot");
+  if (slot) slot.replaceWith(wrap); else source.parentNode.insertBefore(wrap, source);
+
+  // 보이는 책(.book, 입체)과 고르는 자리(.book-hit, 링크)를 따로 둔다 — 위 .book-hit 설명.
+  var hits = items.map(function (item, index) {
+    var hit = el("a", "book-hit");
+    hit.href = item.url;
+    hit.setAttribute("role", "listitem");
+    hit.setAttribute("aria-label", [item.title, item.meta].concat(item.badges).filter(Boolean).join(", "));
+    hit.dataset.index = index;
+    return hit;
+  });
+  var nodes = items.map(function (item, index) {
+    var book = el("span", "book");
+    book.setAttribute("aria-hidden", "true");
+    var cover = COVERS[hash(item.key) % COVERS.length];
+    book.style.setProperty("--cover", item.faded ? fade(cover[0]) : cover[0]);
+    book.style.setProperty("--ink-on", item.faded ? "#f5f2ec" : cover[1]);
+    var front = el("span", "face front");
+    front.appendChild(el("span", "label", item.title));
+    book.append(el("span", "face side left"), el("span", "face side right"), el("span", "face top"), front);
+    if (item.flag) book.appendChild(el("span", "ribbon " + item.flag));
+    book.dataset.index = index;
+    return book;
+  });
+
+  // ---- 자리 잡기 ----
+  var capacity = 0, offset = 0, active = -1, pinned = false, lastPointer = "mouse", slotAngle = 0, bookH = 0;
+  var pieces = [];  // 서가 조각(뒷벽·판·앞 모서리)
+  var PIECE_SLOTS = 3;  // 서가 조각 하나가 덮는 칸 수
+  arc.appendChild(books);
+  nodes.forEach(function (book, index) { books.append(book, hits[index]); });
+  // 크기에 맞춰 서가를 짓는다 — 폭이 바뀔 때만. 책을 넘길 때는 placeBooks만 부른다.
+  function layout() {
+    var W = shelf.clientWidth;
+    if (!W) return;
+    var small = W < 520;
+    // 세로는 머리말 아래 남은 화면 높이를 다 쓴다. 너무 낮으면(가로로 긴 작은 창) 최소 높이를 둔다.
+    var top = shelf.getBoundingClientRect().top + window.scrollY;
+    var H = Math.round(Math.max(small ? W * 1.15 : 460, window.innerHeight - top - 8));
+    var bookW = Math.max(22, Math.min(44, H * 0.06, W * 0.06));  // 두께감 있게 — 책등을 넓게
+    var gap = bookW * 0.5;  // 책 사이를 책 폭의 절반만큼 띄워 한 권씩 또렷하게
+    bookH = Math.min(H * 0.32, W * (small ? 0.36 : 0.3), 290);
+    var depth = bookW * 3.4;  // 책 깊이 — 비스듬히 볼 때 표지 옆면이 넉넉히 보인다
+    var Rc = Math.max(W * (small ? 1.0 : 1.25), 700);  // 원통 반지름 — 클수록 곡선이 완만하다
+    var halfSpan = Math.asin(Math.min(0.95, (W * 0.4) / Rc));  // 책은 화면 폭 안쪽에
+    shelf.style.setProperty("--yaw", (small ? -12 : -20) + "deg");
+    shelf.style.setProperty("--arc-x", Math.round(-W * 0.03) + "px");
+    var pitch = bookW + gap;
+    slotAngle = pitch / Rc;
+    capacity = Math.max(4, Math.floor((2 * halfSpan * Rc) / pitch));
+    offset = Math.max(0, Math.min(offset, items.length - capacity));
+    shelf.style.setProperty("--stage-h", H + "px");
+    shelf.style.setProperty("--persp", Math.round(Math.max(W, H) * 1.1) + "px");
+    shelf.style.setProperty("--base-y", Math.round(H * 0.86) + "px");
+    shelf.style.setProperty("--plaque-top", Math.round(Math.max(60, H * 0.1)) + "px");
+    var vars = { "--rc": Rc + "px", "--bd": depth + "px", "--bw": bookW + "px", "--lip": Math.max(4, bookW * 0.3) + "px",
+                 "--pitch": pitch + "px", "--seg-w": (pitch * PIECE_SLOTS + 2) + "px", "--wall-h": (bookH * 1.9) + "px", "--edge-h": Math.max(10, bookW * 0.55) + "px",
+                 "--bfs": Math.max(11, Math.min(16, bookW * 0.4)) + "px" };
+    Object.keys(vars).forEach(function (name) { arc.style.setProperty(name, vars[name]); });
+
+    // 서가 조각 — PIECE_SLOTS칸을 한 조각(뒷벽·판·앞 모서리)으로 묶어, 화면 양끝 너머까지 이어 서가가 끊기지 않게.
+    // 칸마다 한 조각이면 넓은 화면에서 3D 면이 90개 넘게 생겨 렉이 걸렸다. 곡선이 완만해 세 칸을 묶어도 모양은 거의 같다.
+    pieces.forEach(function (piece) { piece.remove(); });
+    pieces = [];
+    var reach = Math.asin(Math.min(0.999, (W / 2 + pitch * 4) / Rc));
+    var segments = Math.max(Math.ceil((capacity + 4) / PIECE_SLOTS), 2 * Math.ceil(reach / (slotAngle * PIECE_SLOTS)) + 1);
+    for (var s = 0; s < segments; s++) {
+      var phi = -(s - (segments - 1) / 2) * slotAngle * PIECE_SLOTS;
+      ["wall", "board", "edge"].forEach(function (kind) {
+        var piece = el("div", kind);
+        piece.style.setProperty("--phi", phi + "rad");
+        arc.insertBefore(piece, books);
+        pieces.push(piece);
+      });
+    }
+    placeBooks();
+  }
+
+  // 책을 칸에 꽂는다. 앞의 항목(최근 것)이 왼쪽부터. 몇 권 안 되면 서가 가운데에 모아 꽂는다.
+  // rotateY는 양의 각도가 왼쪽이라 부호를 뒤집는다.
+  function placeBooks() {
+    var shown = Math.min(items.length, capacity);
+    nodes.forEach(function (book, index) {
+      var slot = index - offset;
+      var visible = slot >= 0 && slot < capacity;
+      var place = visible ? slot : (slot < 0 ? -1.5 : capacity + 0.5);
+      var phi = -(place - (shown - 1) / 2) * slotAngle;
+      var height = bookH * (0.8 + 0.2 * ((hash(items[index].key) % 97) / 96));
+      book.style.setProperty("--phi", phi + "rad");
+      book.style.setProperty("--bh", height + "px");
+      book.style.setProperty("--i", Math.max(0, slot));
+      book.classList.toggle("off", !visible);
+      var hit = hits[index];
+      hit.style.setProperty("--phi", phi + "rad");
+      hit.style.setProperty("--hit-h", (height * 1.06) + "px");
+      hit.classList.toggle("off", !visible);
+      hit.tabIndex = visible ? 0 : -1;
+    });
+    spotCache = null;  // 칸이 움직였다 — 다음에 다시 잰다
+    if (active >= 0 && nodes[active].classList.contains("off")) clear(true);
+    paintPlaque(false);
+  }
+
+  // ---- 명판 ----
+  var shownKey = null;
+  function paintPlaque(animate) {
+    var key = active + ":" + offset + ":" + lastPointer;
+    if (key === shownKey && animate) return;
+    shownKey = key;
+    var content = el("div", "plaque-content" + (animate && !reduceMotion ? " entering" : ""));
+    var item = active >= 0 ? items[active] : null;
+    if (!item) {
+      var title = el("div", "shelf-title", source.dataset.shelfTitle || "");
+      title.setAttribute("aria-hidden", "true");  // 머리말의 제목(h1)이 화면 읽기용으로 남아 있다
+      content.appendChild(title);
+      if (source.dataset.shelfSub) content.appendChild(el("div", "shelf-sub", source.dataset.shelfSub));
+      if (!items.length && emptyText) content.appendChild(el("div", "shelf-empty", emptyText));
+      else if (items.length) content.appendChild(el("div", "shelf-hint",
+        lastPointer === "touch" ? "책을 눌러 들어 올리세요" : "책에 마우스를 올려 들어 올리세요"));
+    } else {
+      content.appendChild(el("div", "shelf-book-title", item.title));
+      if (item.meta) content.appendChild(el("div", "shelf-book-meta", item.meta));
+      if (item.badges.length) {
+        var badges = el("div", "shelf-badges");
+        item.badges.forEach(function (text) { badges.appendChild(el("span", "badge", text)); });
+        content.appendChild(badges);
+      }
+      var actions = el("div", "shelf-actions");
+      var open = el("a", "btn", "열기");
+      open.href = item.url;
+      actions.appendChild(open);
+      if (item.extraUrl) {
+        var extra = el("a", "btn secondary", item.extraLabel || "더 보기");
+        extra.href = item.extraUrl;
+        actions.appendChild(extra);
+      }
+      content.appendChild(actions);
+      if (lastPointer === "touch") content.appendChild(el("div", "shelf-hint", "책을 한 번 더 누르면 열려요"));
+    }
+    if (items.length > capacity) {
+      var nav = el("div", "shelf-nav");
+      var prev = el("button", "btn sm secondary", "◀");
+      var next = el("button", "btn sm secondary", "▶");
+      prev.type = next.type = "button";
+      prev.setAttribute("aria-label", "앞의 책 보기");
+      next.setAttribute("aria-label", "뒤의 책 보기");
+      prev.disabled = offset <= 0;
+      next.disabled = offset >= items.length - capacity;
+      var jump = Math.max(1, Math.floor(capacity / 3));
+      // 넘기면 명판을 다시 그리므로, 누른 버튼에 키보드 초점을 되돌려 둔다.
+      prev.dataset.dir = "prev";
+      next.dataset.dir = "next";
+      function turn(by, dir) {
+        rotate(by);
+        var again = plaque.querySelector('[data-dir="' + dir + '"]');
+        if (again && !again.disabled) again.focus();
+      }
+      prev.addEventListener("click", function () { turn(-jump, "prev"); });
+      next.addEventListener("click", function () { turn(jump, "next"); });
+      nav.append(prev, el("span", "count", (offset + 1) + "–" + Math.min(items.length, offset + capacity) + " / " + items.length), next);
+      content.appendChild(nav);
+    }
+    plaque.textContent = "";
+    plaque.appendChild(content);
+    if (animate && !reduceMotion) requestAnimationFrame(function () {
+      requestAnimationFrame(function () { content.classList.remove("entering"); });
+    });
+  }
+
+  var leaned = [];  // 지금 기대 있는 이웃 책 번호
+  function select(index, pin) {
+    if (active === index && pinned === !!pin) return;
+    if (active >= 0 && nodes[active]) nodes[active].classList.remove("is-active");
+    active = index;
+    pinned = !!pin;
+    if (index >= 0) nodes[index].classList.add("is-active");
+    // 뽑은 책 양옆이 빈자리 쪽으로 살짝 기댄다. 바뀌는 이웃 책에만 값을 준다 — 모든 책에 주면 고를 때마다 서가 전체의
+    // 스타일을 다시 계산했다.
+    leaned.forEach(function (i) { nodes[i].style.removeProperty("--lean"); });
+    leaned = [];
+    if (index >= 0) [[-2, 0.9], [-1, 2.6], [1, -2.6], [2, -0.9]].forEach(function (pair) {
+      var i = index + pair[0];
+      if (i < 0 || i >= nodes.length) return;
+      nodes[i].style.setProperty("--lean", pair[1] + "deg");
+      leaned.push(i);
+    });
+    paintPlaque(true);
+  }
+  function clear(force) {
+    if (pinned && !force) return;
+    select(-1, false);
+  }
+  function rotate(by) {
+    var max = Math.max(0, items.length - capacity);
+    var next = Math.max(0, Math.min(max, offset + by));
+    if (next === offset) return;
+    offset = next;
+    placeBooks();
+  }
+  // 키보드로 고른 책이 넘겨 놓은 범위 밖이면 그 책이 보이게 넘긴다.
+  function reveal(index) {
+    if (index < offset) rotate(index - offset);
+    else if (index >= offset + capacity) rotate(index - offset - capacity + 1);
+  }
+
+  // ---- 기울기 — 마우스를 따라 서가가 천천히 돈다(부드럽게 따라가게 매 프레임 조금씩 다가간다). ----
+  var tiltX = 0, tiltY = 0, goalX = 0, goalY = 0, tilting = false;
+  function tiltFrame() {
+    tiltX += (goalX - tiltX) * 0.07;
+    tiltY += (goalY - tiltY) * 0.07;
+    stage.style.setProperty("--tilt-x", tiltX.toFixed(3) + "deg");
+    stage.style.setProperty("--tilt-y", tiltY.toFixed(3) + "deg");
+    if (Math.abs(goalX - tiltX) > 0.01 || Math.abs(goalY - tiltY) > 0.01) requestAnimationFrame(tiltFrame);
+    else tilting = false;
+  }
+  function tiltTo(x, y) {
+    goalX = x; goalY = y;
+    if (!tilting && !reduceMotion) { tilting = true; requestAnimationFrame(tiltFrame); }
+  }
+  shelf.addEventListener("pointermove", function (e) {
+    if (e.pointerType === "touch") return;
+    var box = shelf.getBoundingClientRect();
+    var dx = (e.clientX - box.left) / box.width - 0.5, dy = (e.clientY - box.top) / box.height - 0.5;
+    tiltTo(-dy * 4, dx * 7);
+  });
+
+  // ---- 마우스·손가락·키보드 ----
+  shelf.addEventListener("pointerdown", function (e) { lastPointer = e.pointerType || "mouse"; }, true);
+  // 화면 좌표 (x, y)에 있는 칸의 책 번호(없으면 -1). 칸마다 지금 화면에 비친 자리(getBoundingClientRect — 기울기·비스듬함·
+  // 원근이 모두 반영된다)를 재서, 마우스가 칸 안에 들면 그 칸, 칸 사이면 가로로 가장 가까운 칸을 고른다. 서가 높이 범위
+  // (뽑아 든 책이 올라오는 만큼 위로 넉넉히) 밖이면 고르지 않는다. 그려진 책이 서로 가리는 것과는 상관없다.
+  // 칸 자리는 재 두고 다시 쓴다 — 마우스가 움직일 때마다 모든 칸을 재면 그때마다 브라우저가 3D 서가 전체를 다시 계산했다.
+  // 칸이 바뀔 때(서가를 다시 짓거나 넘길 때) 버리고, 서가가 기우는 동안에는 SPOT_REFRESH_MS마다만 다시 잰다(기울기는 몇 도라
+  // 그 사이의 차이는 칸 폭보다 훨씬 작다). 고르는 자리(.book-hit)는 움직이는 연출이 없어 재는 즉시 제자리다.
+  var spotCache = null, spotMeasuredAt = 0, SPOT_REFRESH_MS = 160;
+  function measureSpots() {
+    var now = Date.now();
+    if (spotCache && (!tilting || now - spotMeasuredAt < SPOT_REFRESH_MS)) return spotCache;
+    var spots = [], top = Infinity, bottom = -Infinity;
+    hits.forEach(function (hit, index) {
+      if (hit.classList.contains("off")) return;
+      var box = hit.getBoundingClientRect();
+      if (!box.width) return;
+      spots.push({ index: index, box: box });
+      top = Math.min(top, box.top);
+      bottom = Math.max(bottom, box.bottom);
+    });
+    spotCache = { spots: spots, top: top, bottom: bottom };
+    spotMeasuredAt = now;
+    return spotCache;
+  }
+  function pickAt(x, y) {
+    var measured = measureSpots(), spots = measured.spots, top = measured.top, bottom = measured.bottom;
+    if (!spots.length || y < top - (bottom - top) * 0.5 || y > bottom + 28) return -1;
+    var best = null, bestScore = Infinity;
+    spots.forEach(function (spot) {
+      var box = spot.box, center = (box.left + box.right) / 2;
+      var inside = x >= box.left && x <= box.right;
+      var distance = Math.abs(x - center);
+      var score = inside ? distance : 100000 + distance;
+      if (score < bestScore) { bestScore = score; best = spot; }
+    });
+    if (bestScore >= 100000 && Math.abs(x - (best.box.left + best.box.right) / 2) > best.box.width) return -1;
+    return best.index;
+  }
+  var hoverFrame = 0, hoverX = 0, hoverY = 0;
+  shelf.addEventListener("pointermove", function (e) {
+    // 명판 위에서는 지금 고른 책을 그대로 둔다 — '열기'를 누르러 가는 길에 다른 책으로 바뀌지 않게.
+    if (e.pointerType === "touch" || dragging || e.target.closest(".shelf-plaque")) return;
+    hoverX = e.clientX; hoverY = e.clientY;
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(function () {
+      hoverFrame = 0;
+      var index = pickAt(hoverX, hoverY);
+      shelf.style.cursor = index >= 0 ? "pointer" : "";
+      if (index >= 0) select(index, false); else clear(false);
+    });
+  });
+  // 누르기 — 마우스는 바로 들어가고(Ctrl·⌘이나 가운데 버튼은 새 탭), 손가락은 한 번 눌러 뽑아 들고 한 번 더 눌러 들어간다.
+  function openBook(index, newTab) {
+    if (newTab) window.open(items[index].url, "_blank");
+    else window.location.href = items[index].url;
+  }
+  shelf.addEventListener("click", function (e) {
+    if (dragged || e.target.closest(".shelf-plaque")) return;
+    var index = pickAt(e.clientX, e.clientY);
+    if (index < 0) return;
+    if (lastPointer === "touch" && !(active === index && pinned)) { select(index, true); return; }
+    openBook(index, e.ctrlKey || e.metaKey);
+  });
+  shelf.addEventListener("auxclick", function (e) {
+    if (e.button !== 1 || e.target.closest(".shelf-plaque")) return;
+    var index = pickAt(e.clientX, e.clientY);
+    if (index >= 0) { e.preventDefault(); openBook(index, true); }
+  });
+  hits.forEach(function (hit, index) {
+    // 키보드로 고르기. 손가락으로 누를 때 오는 focus는 무시한다(누르기는 위에서 다룬다).
+    hit.addEventListener("focus", function () { if (lastPointer !== "touch") { reveal(index); select(index, false); } });
+  });
+  shelf.addEventListener("mouseleave", function () { clear(false); tiltTo(0, 0); });
+  books.addEventListener("keydown", function (e) {
+    var index = Number(e.target.dataset && e.target.dataset.index);
+    if (isNaN(index)) return;
+    var move = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (e.key === "Escape") { clear(true); e.target.blur(); return; }
+    if (!move) return;
+    e.preventDefault();
+    var next = Math.max(0, Math.min(items.length - 1, index + move));
+    reveal(next);
+    hits[next].focus();
+  });
+  var wheelAt = 0;
+  shelf.addEventListener("wheel", function (e) {
+    if (items.length <= capacity) return;
+    e.preventDefault();
+    var now = Date.now();
+    if (now - wheelAt < 110) return;
+    wheelAt = now;
+    rotate(e.deltaY > 0 || e.deltaX > 0 ? 1 : -1);
+  }, { passive: false });
+  // 옆으로 끌어 넘기기 — 책 한 칸 폭만큼 끌 때마다 한 권씩. 조금만 움직였으면 누른 것으로 본다.
+  var dragging = false, dragged = false, lastX = 0, pulled = 0, moved = 0;
+  shelf.addEventListener("pointerdown", function (e) {
+    if (items.length <= capacity || e.button > 0 || e.target.closest(".shelf-plaque")) return;
+    dragging = true; dragged = false; pulled = 0; moved = 0; lastX = e.clientX;
+  });
+  window.addEventListener("pointermove", function (e) {
+    if (!dragging) return;
+    var delta = e.clientX - lastX, pitch = Math.max(20, slotAngle * shelf.clientWidth * 0.95);
+    lastX = e.clientX; pulled += delta; moved += Math.abs(delta);
+    if (moved > 8) dragged = true;
+    while (Math.abs(pulled) >= pitch) {
+      rotate(pulled > 0 ? -1 : 1);  // 오른쪽으로 끌면 앞의 책이 들어온다
+      pulled -= (pulled > 0 ? pitch : -pitch);
+    }
+  });
+  window.addEventListener("pointerup", function () {
+    dragging = false;
+    setTimeout(function () { dragged = false; }, 0);
+  });
+
+  // ---- 서가 / 목록 바꾸기 ----
+  var introDone = reduceMotion;
+  function playIntro() {
+    if (introDone) return;
+    introDone = true;
+    // 꽂히기 전 자리(.intro)를 한 번 그린 뒤 원래 자리로 옮긴다 — 책마다 조금씩 늦게(--i) 내려온다.
+    shelf.getBoundingClientRect();
+    requestAnimationFrame(function () {
+      shelf.classList.add("intro-run");
+      shelf.classList.remove("intro");
+      setTimeout(function () { shelf.classList.remove("intro-run"); }, 900 + Math.min(items.length, capacity) * 40 + 100);
+    });
+  }
+  function setView(view) {
+    var shelfOn = view !== "list";
+    document.body.classList.toggle("shelf-on", shelfOn);
+    // 목록으로 볼 때는 도서관 배경과 그 톤의 UI(위쪽 바·유리판 버튼 등)를 걷어 원래 화면으로 돌린다 — 모두 body.shelf-page에 걸려 있다.
+    document.body.classList.toggle("shelf-page", shelfOn);
+    wrap.classList.toggle("list-mode", !shelfOn);
+    shelf.hidden = !shelfOn;
+    toggle.textContent = shelfOn ? "목록으로 보기" : "서가로 보기";
+    try { localStorage.setItem(VIEW_KEY, shelfOn ? "shelf" : "list"); } catch (e) {}
+    // 서버도 알게 쿠키에 남긴다 — 다음 화면부터 처음부터 맞는 모양으로 보낸다(context_processors.library_view).
+    document.cookie = "meetalign_view=" + (shelfOn ? "shelf" : "list") + "; path=/; max-age=31536000; SameSite=Lax";
+    // 목록으로 보던 화면이면 서버가 배경 그림을 보내지 않았다 — 서가로 바꿀 때 깔아 준다.
+    if (shelfOn && !document.querySelector(".library-scene") && document.body.dataset.sceneSrc) {
+      var scene = el("img", "library-scene");
+      scene.src = document.body.dataset.sceneSrc;
+      scene.alt = "";
+      scene.setAttribute("aria-hidden", "true");
+      document.body.insertBefore(scene, document.body.firstChild);
+    }
+    if (shelfOn) { layout(); playIntro(); }
+  }
+  toggle.addEventListener("click", function () { setView(document.body.classList.contains("shelf-on") ? "list" : "shelf"); });
+  // 서버가 아는 쿠키 값을 먼저 따른다(그 모양으로 화면을 보냈다). 쿠키가 없으면 예전처럼 브라우저 저장소.
+  var saved = (document.cookie.match(/(?:^|; )meetalign_view=(list|shelf)/) || [])[1] || null;
+  if (!saved) { try { saved = localStorage.getItem(VIEW_KEY); } catch (e) {} }
+  setView(saved === "list" ? "list" : "shelf");
+  var lastSize = "";
+  function onResize() {
+    // 화면 폭이나 창 높이가 바뀔 때만 다시 짓는다 — 서가 높이는 스크립트가 바꾸므로, 그것만 바뀐 것으로 되풀이하지 않게.
+    var size = shelf.clientWidth + "x" + window.innerHeight;
+    if (size === lastSize) return;
+    lastSize = size;
+    layout();
+  }
+  if (window.ResizeObserver) new ResizeObserver(onResize).observe(shelf);
+  window.addEventListener("resize", onResize);
+})();
+</script>

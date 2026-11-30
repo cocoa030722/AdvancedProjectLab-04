@@ -1,0 +1,12 @@
+{% comment %}
+  회의 화면의 책 인덱스 탭 — 펼친 책 오른쪽 가장자리에서 튀어나온 색 탭. 누르면 그 장으로 간다. 도서관 모양(서가로 보기)일
+  때만 그리고(meeting_detail.html), 좁은 화면에서는 감춘다(목차가 위에 가로로 놓인다).
+{% endcomment %}
+<nav class="book-tabs" aria-label="장 바로 가기">
+  {% if meeting.recordings.all %}<a class="book-tab tab-teal" href="#files">파일</a>{% endif %}
+  {% if not meeting.ended %}<a class="book-tab tab-red" href="#upload">올리기</a>{% endif %}
+  {% if meeting.record %}<a class="book-tab tab-indigo" href="{% url 'summary' meeting.id %}">회의록</a>{% endif %}
+  {% if meeting.processing_status == "done" %}<a class="book-tab tab-orange" href="{% if meeting.host_id == user.id %}{% url 'decision_review' meeting.id %}{% else %}{% url 'decision_ack' meeting.id %}{% endif %}">결정</a>{% endif %}
+  <a class="book-tab tab-olive" href="{% url 'chat' meeting.id %}">대화</a>
+  <a class="book-tab tab-plum" href="{% url 'inbox' meeting.id %}">익명</a>
+</nav>
