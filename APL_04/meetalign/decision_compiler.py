@@ -462,12 +462,6 @@ def compile_specs(source, meeting=None):
     # import를 함수 안에서 하는 이유: 두 모듈이 이 모듈을 쓰므로 위에서 부르면 순환 import다.
     from . import decision_recommend, decision_refine
     items = decision_recommend.recommend_candidates(items, source, meeting_info)
-    # 유료 모델(USE_PAID_MODEL=true)에서는 재생성 호출만 건너뛰어 비용을 줄인다. 추천 문장을 쓰는 호출은
-    # 위에서 이미 했고, 모호어가 남은 문장을 버리는 규칙(_parse_candidates)은 그대로 적용된다. 건너뛰면
-    # item["check"]가 붙지 않으므로 compile_meeting의 검증 집계는 모두 0이 된다.
-    if services.paid_model_enabled():
-        logger.info("결정 추출: 유료 모델 사용 중이라 추천 문장 재생성을 건너뜁니다")
-        return items
     return decision_refine.refine_candidates(items, source, meeting_info)
 
 

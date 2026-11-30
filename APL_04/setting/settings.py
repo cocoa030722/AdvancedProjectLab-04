@@ -125,9 +125,6 @@ AUTH_PASSWORD_VALIDATORS = [
 # 실제 서버(runserver·wsgi)는 이 분기를 타지 않으므로 저장되는 비밀번호의 강도는 그대로다.
 if len(sys.argv) > 1 and sys.argv[1] == 'test':
     PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
-    # .env의 USE_PAID_MODEL=true가 테스트까지 따라오면, os.environ을 비우지 않는 테스트가 실제 유료 Claude API를
-    # 부른다. 테스트에서는 끄고, 유료 경로를 시험하는 테스트만 patch.dict로 직접 켠다.
-    os.environ.pop('USE_PAID_MODEL', None)
 
 
 # Internationalization
