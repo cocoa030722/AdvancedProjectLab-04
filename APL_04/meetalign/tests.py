@@ -172,13 +172,13 @@ class PrototypeFlowTests(TestCase):
     def test_recording_upload_is_saved(self):
         url = reverse("meeting_detail", args=[self.meeting.id])
         file = SimpleUploadedFile("test.mp3", b"fake audio bytes", content_type="audio/mpeg")
-        self.client.post(url, {"action": "submit", "recording": file})
+        self.client.post(url, {"action": "submit", "files": file})
         self.meeting.refresh_from_db()
         self.assertIn("test", Recording.objects.get(meeting=self.meeting).file.name)
 
     def test_meeting_detail_has_inline_audio_player_for_recording(self):
         self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {
-            "action": "submit", "recording": SimpleUploadedFile("test.mp3", b"fake audio bytes", content_type="audio/mpeg"),
+            "action": "submit", "files": SimpleUploadedFile("test.mp3", b"fake audio bytes", content_type="audio/mpeg"),
         })
         rec = Recording.objects.get(meeting=self.meeting)
         r = self.client.get(reverse("meeting_detail", args=[self.meeting.id]))
@@ -206,7 +206,7 @@ class PrototypeFlowTests(TestCase):
         self.assertContains(r, 'id="live-start" class="btn lg"')
         self.assertContains(r, 'formaction="%s"' % reverse("live_start", args=[self.meeting.id]))
         body = r.content.decode()
-        self.assertLess(body.index('id="live-start"'), body.index('id="recording" type="file"'))
+        self.assertLess(body.index('id="live-start"'), body.index('id="files" type="file"'))
         # 예전 화면 안 녹음기는 실시간 세션으로 옮겼다.
         self.assertNotContains(r, "record-toggle")
 
@@ -548,7 +548,7 @@ class LocalSTTTests(TestCase):
     def test_upload_without_model_leaves_record_empty(self):
         with patch.dict(os.environ, {}, clear=True):
             file = SimpleUploadedFile("a.wav", b"RIFF", content_type="audio/wav")
-            self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
+            self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
         self.meeting.refresh_from_db()
         self.assertEqual(self.meeting.record, "")
         self.assertTrue(Recording.objects.filter(meeting=self.meeting).exists())
@@ -557,7 +557,7 @@ class LocalSTTTests(TestCase):
     def test_upload_with_model_fills_record_with_transcript(self):
         file = SimpleUploadedFile("a.wav", b"RIFF", content_type="audio/wav")
         with patch.object(services, "transcribe", return_value="전사된 회의 내용"):
-            self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
+            self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
         self.meeting.refresh_from_db()
         self.assertEqual(self.meeting.record, "전사된 회의 내용")
 
@@ -1157,8 +1157,8 @@ class SecurityFixTests(TestCase):
     @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
     def test_unsupported_recording_format_is_rejected(self):
         file = SimpleUploadedFile("evil.exe", b"MZ", content_type="application/octet-stream")
-        r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
-        self.assertContains(r, "지원하지 않는 녹음 형식")
+        r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
+        self.assertContains(r, "지원하지 않는 파일 형식")
         self.meeting.refresh_from_db()
         self.assertFalse(Recording.objects.filter(meeting=self.meeting).exists())
 
@@ -1166,14 +1166,14 @@ class SecurityFixTests(TestCase):
     def test_additional_audio_video_formats_are_accepted(self):
         for name in ["a.aac", "a.wma", "a.opus", "a.amr", "a.caf", "a.avi", "a.mov", "a.mkv", "a.3gp"]:
             file = SimpleUploadedFile(name, b"data", content_type="application/octet-stream")
-            r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
+            r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
             self.assertEqual(r.status_code, 302, name)
 
     @override_settings(MEDIA_ROOT=tempfile.mkdtemp())
     def test_oversized_recording_is_rejected(self):
         file = SimpleUploadedFile("a.wav", b"RIFF", content_type="audio/wav")
         with patch.object(views, "MAX_RECORDING_BYTES", 2):
-            r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
+            r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
         self.assertContains(r, "너무 큽니다")
         self.meeting.refresh_from_db()
         self.assertFalse(Recording.objects.filter(meeting=self.meeting).exists())
@@ -1190,7 +1190,7 @@ class SecurityFixTests(TestCase):
         self.meeting.ended = True
         self.meeting.save()
         file = SimpleUploadedFile("a.wav", b"RIFF", content_type="audio/wav")
-        r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
+        r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
         self.assertContains(r, "종료된 회의에는 녹음을 올릴 수 없습니다.")
         self.meeting.refresh_from_db()
         self.assertFalse(Recording.objects.filter(meeting=self.meeting).exists())
@@ -1225,7 +1225,7 @@ class MeetingSummaryTests(TestCase):
         file = SimpleUploadedFile("a.wav", b"RIFF", content_type="audio/wav")
         with patch.object(services, "transcribe", return_value="원문 전사"), \
              patch.object(services, "summarize", return_value="요약본"):
-            self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
+            self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
         self.meeting.refresh_from_db()
         self.assertEqual(self.meeting.transcript, "원문 전사")
         self.assertEqual(self.meeting.record, "요약본")
@@ -1269,7 +1269,7 @@ class BackgroundProcessingTests(TestCase):
 
     def _upload(self):
         file = SimpleUploadedFile("a.wav", b"RIFF", content_type="audio/wav")
-        return self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": file})
+        return self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
 
     def test_upload_marks_processing_then_done(self):
         with patch.object(services, "transcribe", return_value="전사"), patch.object(services, "summarize", return_value="요약"):
@@ -1855,8 +1855,8 @@ class FollowupTests(TestCase):
         self.meeting = Meeting.objects.create(team=self.team, title="m", host=self.user, record="결정: A안")
 
     def test_second_upload_keeps_the_first_recording(self):
-        self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": SimpleUploadedFile("a.wav", b"RIFF1")})
-        self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "recording": SimpleUploadedFile("b.wav", b"RIFF2")})
+        self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": SimpleUploadedFile("a.wav", b"RIFF1")})
+        self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": SimpleUploadedFile("b.wav", b"RIFF2")})
         recs = list(Recording.objects.filter(meeting=self.meeting))
         self.assertEqual(len(recs), 2)
         self.assertTrue(all(os.path.exists(r.file.path) for r in recs))
@@ -5709,13 +5709,13 @@ class TextTranscriptUploadTests(TestCase):
 
     def _upload(self, name, data):
         file = SimpleUploadedFile(name, data, content_type="text/plain")
-        return self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "text_file": file})
+        return self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": file})
 
     def _post(self, recordings=(), text_files=()):
         return self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {
             "action": "submit",
-            "recording": [SimpleUploadedFile(n, d, content_type="audio/wav") for n, d in recordings],
-            "text_file": [SimpleUploadedFile(n, d, content_type="text/plain") for n, d in text_files],
+            "files": [SimpleUploadedFile(n, d, content_type="audio/wav") for n, d in recordings]
+                     + [SimpleUploadedFile(n, d, content_type="text/plain") for n, d in text_files],
         })
 
     def test_text_files_come_first_and_audio_transcripts_follow(self):
@@ -5747,14 +5747,21 @@ class TextTranscriptUploadTests(TestCase):
         self.assertTrue(self.meeting.transcript.startswith("[텍스트 파일: "))
         self.assertIn("[텍스트 파일: ", self.meeting.transcript)
 
-    def test_text_file_in_recording_field_is_rejected(self):
-        r = self._post(recordings=[("메모.txt", "내용".encode())])
-        self.assertContains(r, "메모.txt: 텍스트 파일은 아래")
-        self.assertFalse(Recording.objects.filter(meeting=self.meeting).exists())
+    def test_server_sorts_mixed_files_by_extension(self):
+        """파일 칸은 하나다 — 녹음과 텍스트를 섞어 어떤 순서로 올려도 서버가 확장자로 가른다."""
+        with patch.object(services, "transcribe", return_value="녹음 전사") as stt,              patch.object(services, "summarize", side_effect=lambda t: t):
+            r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {"action": "submit", "files": [
+                SimpleUploadedFile("메모.txt", "메모 내용".encode(), content_type="application/octet-stream"),
+                SimpleUploadedFile("a.wav", b"R", content_type="application/octet-stream"),
+            ]})
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(stt.call_count, 1)
+        self.assertTrue(self.meeting.recordings.get(file__endswith=".txt").is_text)
+        self.assertFalse(self.meeting.recordings.get(file__endswith=".wav").is_text)
 
-    def test_audio_in_text_field_is_rejected(self):
-        r = self._post(text_files=[("a.wav", b"RIFF")])
-        self.assertContains(r, "txt 파일만 올릴 수 있어요")
+    def test_unknown_extension_is_rejected(self):
+        r = self._post(recordings=[("메모.docx", b"PK")])
+        self.assertContains(r, "메모.docx: 지원하지 않는 파일 형식입니다")
         self.assertFalse(Recording.objects.filter(meeting=self.meeting).exists())
 
     def test_one_bad_file_saves_nothing(self):
@@ -5804,8 +5811,9 @@ class TextTranscriptUploadTests(TestCase):
             self._upload("회의.txt", "내용".encode("utf-8"))
         r = self.client.get(reverse("meeting_detail", args=[self.meeting.id]))
         self.assertNotContains(r, "<audio controls preload")
-        self.assertContains(r, 'name="text_file" multiple')
-        self.assertContains(r, 'name="recording" multiple')
+        self.assertContains(r, 'name="files" multiple')
+        self.assertNotContains(r, 'name="text_file"')
+        self.assertNotContains(r, 'name="recording"')
 
     def test_same_text_content_uploaded_again_is_rejected(self):
         with patch.object(services, "summarize", side_effect=lambda t: t):
@@ -5835,8 +5843,8 @@ class RecordingDeleteTests(TestCase):
              patch.object(services, "summarize", side_effect=lambda t: "요약:" + t):
             self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {
                 "action": "submit",
-                "recording": [SimpleUploadedFile("a.wav", b"R", content_type="audio/wav")],
-                "text_file": [SimpleUploadedFile("메모.txt", "메모 내용".encode(), content_type="text/plain")],
+                "files": [SimpleUploadedFile("a.wav", b"R", content_type="audio/wav"),
+                          SimpleUploadedFile("메모.txt", "메모 내용".encode(), content_type="text/plain")],
             })
         self.audio = self.meeting.recordings.get(file__endswith=".wav")
         self.text = self.meeting.recordings.get(file__endswith=".txt")
@@ -6414,9 +6422,11 @@ class SpeakerCountUploadTests(TestCase):
 
     def _post(self, counts, names=("a.wav",), text_file=False):
         data = {"action": "submit", "speaker_counts": list(counts),
-                "recording": [SimpleUploadedFile(n, b"RIFF", content_type="audio/wav") for n in names]}
+                "files": [SimpleUploadedFile(n, b"RIFF", content_type="audio/wav") for n in names]}
         if text_file:
-            data["text_file"] = [SimpleUploadedFile("메모.txt", "메모".encode(), content_type="text/plain")]
+            # 텍스트 줄은 화면이 빈 칸을 함께 보낸다(파일과 칸의 순서가 맞도록). 맨 앞에 끼워도 녹음 값이 밀리지 않는다.
+            data["files"].insert(0, SimpleUploadedFile("메모.txt", "메모".encode(), content_type="text/plain"))
+            data["speaker_counts"].insert(0, "")
         with patch.object(services, "transcribe", return_value="전사") as stt, \
              patch.object(services, "summarize", side_effect=lambda t: t):
             r = self.client.post(self.url, data)
@@ -7502,7 +7512,7 @@ class LiveSessionTests(TestCase):
              patch.object(services, "summarize", side_effect=lambda t: t):
             r = self.client.post(reverse("meeting_detail", args=[self.meeting.id]), {
                 "action": "submit",
-                "text_file": [SimpleUploadedFile("메모.txt", "회의 메모".encode(), content_type="text/plain")],
+                "files": [SimpleUploadedFile("메모.txt", "회의 메모".encode(), content_type="text/plain")],
             })
         self.assertRedirects(r, reverse("meeting_result", args=[self.meeting.id]), fetch_redirect_response=False)
         registered.refresh_from_db()
@@ -7558,7 +7568,7 @@ class LiveSessionTests(TestCase):
         for kind in ("실시간 녹음", "녹음 파일", "텍스트 파일"):
             self.assertIn('<span class="badge kind">%s</span>' % kind, page)
         # 아래에서 고른 파일 목록도 위 목록과 같은 모양(아이콘·이름·종류·상태)이다.
-        self.assertIn('data-kind="녹음 파일"', page)
+        self.assertIn('kind.textContent = recording ? "녹음 파일" : "텍스트 파일";', page)
         self.assertIn('item.className = "item";', page)
         self.assertIn('state.textContent = "올리기 전 · 제출하면 "', page)
 

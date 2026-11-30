@@ -160,22 +160,17 @@
       <a id="live-join" class="btn lg" href="{% url 'live_session' meeting.id live_active.id %}">실시간 회의 참여하기</a>
       {% endif %}
     </div>
-    <p class="muted" style="margin:-4px 0 12px">{% if meeting.host_id == user.id %}녹음하면서 바로 글로 옮기고, 애매한 부분을 회의 중에 짚어 줍니다. 마이크는 localhost 또는 https 주소에서만 동작합니다.{% elif live_active and not live_started %}진행자가 실시간 회의를 열었어요. 녹음이 시작되면 들어가서 회의 기록과 애매한 점을 함께 볼 수 있어요.{% elif live_active %}진행자가 실시간으로 녹음 중입니다. 들어가면 전사 내용과 애매한 점을 함께 볼 수 있어요.{% else %}실시간 녹음은 진행자가 시작합니다. 녹음이나 텍스트 파일은 아래에서 올릴 수 있어요.{% endif %}</p>
+    <p class="muted" style="margin:-4px 0 12px">{% if meeting.host_id == user.id %}녹음하면서 바로 글로 옮기고, 애매한 부분을 회의 중에 짚어 줍니다. 마이크는 localhost 또는 https 주소에서만 동작합니다.{% elif live_active and not live_started %}진행자가 실시간 회의를 열었어요. 녹음이 시작되면 들어가서 회의 기록과 애매한 점을 함께 볼 수 있어요.{% elif live_active %}진행자가 실시간으로 녹음 중입니다. 들어가면 전사 내용과 애매한 점을 함께 볼 수 있어요.{% else %}실시간 녹음은 진행자가 시작합니다. 녹음이나 텍스트 파일은 아래 파일 칸에서 올릴 수 있어요.{% endif %}</p>
     {% comment %}
-      두 칸 모두 파일을 고를 때마다 아래 목록에 쌓이고, × 로 뺄 수 있다(아래 upload-stack 스크립트). 제출하면
-      녹음을 글로 옮기고, 텍스트 파일은 '텍스트 파일' 머리말을 붙여 녹취 원문 맨 앞에 둔다.
+      파일 칸은 하나다. 녹음과 텍스트 파일을 섞어 고를 수 있고, 고를 때마다 아래 목록에 쌓이고 × 로 뺄 수 있다(아래
+      upload-stack 스크립트). 녹음인지 텍스트인지는 서버가 확장자로 가른다(views._split_uploads). 제출하면 녹음을
+      글로 옮기고, 텍스트 파일은 '텍스트 파일' 머리말을 붙여 녹취 원문 맨 앞에 둔다.
     {% endcomment %}
     <div class="field">
-      <label for="recording">녹음 파일 올리기</label>
-      <input id="recording" type="file" name="recording" multiple accept="audio/*,video/*" data-upload-stack="recording-stack" data-speaker-count data-kind="녹음 파일">
-      <ul id="recording-stack" class="plain upload-stack" hidden></ul>
-      <p class="muted" style="margin:4px 0 0">녹음마다 실제로 말한 사람 수를 적으면 화자를 더 정확하게 나눕니다. 모르면 비워 두세요.</p>
-    </div>
-    <div class="field">
-      <label for="text_file">텍스트 파일 올리기</label>
-      <input id="text_file" type="file" name="text_file" multiple accept=".txt,.md,text/plain,text/markdown" data-upload-stack="text-stack" data-kind="텍스트 파일">
-      <ul id="text-stack" class="plain upload-stack" hidden></ul>
-      <p class="muted" style="margin:4px 0 0">회의 메모나 정리한 글(.txt, .md)은 음성 인식 없이 녹음 전사본 앞에 붙여 회의록을 만듭니다.</p>
+      <label for="files">파일 올리기</label>
+      <input id="files" type="file" name="files" multiple accept="audio/*,video/*,.txt,.md,text/plain,text/markdown" data-upload-stack="files-stack" data-speaker-count>
+      <ul id="files-stack" class="plain upload-stack" hidden></ul>
+      <p class="muted" style="margin:4px 0 0">녹음 파일과 회의 메모·정리한 글(.txt, .md)을 함께 올릴 수 있어요. 텍스트 파일은 음성 인식 없이 녹음 전사본 앞에 붙여 회의록을 만듭니다. 녹음마다 실제로 말한 사람 수를 적으면 화자를 더 정확하게 나눕니다. 모르면 비워 두세요.</p>
     </div>
     <div class="row">
       <button id="record-submit" name="action" value="submit">
@@ -208,15 +203,22 @@
   // 파일 칸(data-upload-stack)마다 고른 파일을 목록에 쌓는다. 브라우저 기본 동작은 새로 고르면 앞서 고른 파일을
   // 지워 버리므로, 쌓인 목록을 따로 들고 있다가 고를 때마다·뺄 때마다 그 목록으로 input.files를 다시 채운다.
   // 그래서 제출하면 목록에 보이는 파일이 그대로 올라간다.
-  // 녹음 칸(data-speaker-count)은 줄마다 '말한 사람' 칸을 둔다. 칸 이름이 모두 speaker_counts라 파일과 같은
-  // 순서로 올라가고, 서버가 n번째 녹음에 n번째 값을 붙인다(views._speaker_counts). 빼거나 더해도 값이 따라다니게
-  // 파일과 값을 한 묶음({file, count})으로 들고 있는다.
+  // 줄마다 speaker_counts 칸을 하나씩 둔다(녹음 줄은 '말한 사람' 입력, 텍스트 줄은 빈 숨은 칸). 그래서 파일과 같은
+  // 순서로 올라가고, 서버가 n번째 파일에 n번째 값을 붙인다(views._speaker_counts — 텍스트 파일 값은 서버가 버린다).
+  // 녹음·텍스트를 실제로 가르는 것은 서버다. 여기서 확장자로 보는 것은 아이콘·안내 문구를 고르기 위한 짐작일 뿐이다.
+  // 빼거나 더해도 값이 따라다니게 파일과 값을 한 묶음({file, count})으로 들고 있는다.
   (function () {
     if (typeof DataTransfer === "undefined") return;  // 지원하지 않는 브라우저는 기본 동작(마지막 선택만) 그대로
     var stacks = new Map();
     // 위 '회의 파일' 목록과 같은 아이콘(녹음 · 텍스트).
     var MIC_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M9 21h6"/></svg>';
     var TEXT_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>';
+
+    var TEXT_EXTENSIONS = [{% for ext in text_extensions %}"{{ ext }}"{% if not forloop.last %}, {% endif %}{% endfor %}];
+    function looksLikeText(file) {
+      var dot = file.name.lastIndexOf(".");
+      return dot >= 0 && TEXT_EXTENSIONS.indexOf(file.name.slice(dot).toLowerCase()) >= 0;
+    }
 
     function sizeText(bytes) {
       if (bytes >= 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + "MB";
@@ -233,7 +235,7 @@
       list.hidden = entries.length === 0;
       entries.forEach(function (entry, index) {
         var file = entry.file;
-        var recording = input.hasAttribute("data-speaker-count");
+        var recording = !looksLikeText(file);
         var item = document.createElement("li");
         item.className = "item";
         var main = document.createElement("div");
@@ -249,7 +251,7 @@
         name.title = file.name;
         var kind = document.createElement("span");
         kind.className = "badge kind";
-        kind.textContent = input.dataset.kind || "";
+        kind.textContent = recording ? "녹음 파일" : "텍스트 파일";
         var state = document.createElement("span");
         state.className = "badge";
         state.textContent = "올리기 전 · 제출하면 " + (recording ? "전사" : "회의록에 붙여요");
@@ -273,6 +275,12 @@
           count.addEventListener("input", function () { entry.count = count.value; });
           speakers.append("말한 사람", count, "명");
           text.appendChild(speakers);
+        } else {
+          var blank = document.createElement("input");
+          blank.type = "hidden";
+          blank.name = "speaker_counts";
+          blank.value = "";
+          text.appendChild(blank);
         }
         main.append(icon, text);
         var remove = document.createElement("button");

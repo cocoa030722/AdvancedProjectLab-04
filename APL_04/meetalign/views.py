@@ -31,6 +31,7 @@ ALLOWED_RECORDING_EXTENSIONS = {
 }
 MAX_RECORDING_BYTES = 500 * 1024 * 1024
 # 회의 원문 텍스트 파일(.txt·.md). 녹음과 같은 칸으로 받되, 회의 한 번 분량의 글은 이보다 훨씬 작다.
+# 회의 화면의 파일 칸은 하나(name="files")다. 녹음인지 텍스트인지는 서버가 확장자로 가른다(_split_uploads).
 MAX_TEXT_TRANSCRIPT_BYTES = 5 * 1024 * 1024
 
 
@@ -146,14 +147,25 @@ def _parse_deadline(raw):
     return parsed, None
 
 
+def _is_text_upload(upload):
+    """올린 파일이 회의 원문 텍스트 파일인가 — 확장자로 가른다(Recording.is_text와 같은 기준)."""
+    return os.path.splitext(upload.name)[1].lower() in TEXT_TRANSCRIPT_EXTENSIONS
+
+
+def _split_uploads(uploads):
+    """파일 칸 하나로 함께 올라온 파일을 (녹음, 텍스트 파일)로 나눈다. 각 묶음 안의 순서는 올린 순서 그대로."""
+    recordings = [upload for upload in uploads if not _is_text_upload(upload)]
+    text_files = [upload for upload in uploads if _is_text_upload(upload)]
+    return recordings, text_files
+
+
 def _recording_error(recording):
-    """녹음 칸에 올린 파일 하나를 검사한다. 문제가 없으면 None."""
+    """녹음으로 분류된 파일 하나를 검사한다. 문제가 없으면 None."""
     extension = os.path.splitext(recording.name)[1].lower()
-    if extension in TEXT_TRANSCRIPT_EXTENSIONS:
-        return "%s: 텍스트 파일은 아래 '텍스트 파일' 칸에 올려 주세요." % recording.name
     if extension not in ALLOWED_RECORDING_EXTENSIONS:
-        allowed = ", ".join(sorted(ext.lstrip(".") for ext in ALLOWED_RECORDING_EXTENSIONS))
-        return "%s: 지원하지 않는 녹음 형식입니다 (%s)." % (recording.name, allowed)
+        audio = ", ".join(sorted(ext.lstrip(".") for ext in ALLOWED_RECORDING_EXTENSIONS))
+        text = ", ".join(sorted(ext.lstrip(".") for ext in TEXT_TRANSCRIPT_EXTENSIONS))
+        return "%s: 지원하지 않는 파일 형식입니다 (녹음: %s / 텍스트: %s)." % (recording.name, audio, text)
     if recording.size > MAX_RECORDING_BYTES:
         return "%s: 녹음 파일이 너무 큽니다 (500MB 이하만 가능)." % recording.name
     return None
@@ -164,33 +176,32 @@ def _recording_error(recording):
 MAX_SPEAKER_COUNT = 20
 
 
-def _speaker_counts(request, recordings):
-    """녹음마다 적은 '말한 사람 수' → ([값 또는 None, ...] 녹음 순서대로, [오류 문구, ...]).
+def _speaker_counts(request, uploads):
+    """파일마다 적은 '말한 사람 수' → ({파일: 값 또는 None}, [오류 문구, ...]).
 
-    업로드 화면은 녹음 줄마다 speaker_counts 칸을 두고 파일과 같은 순서로 보낸다. 비워 둔 칸, 또는 칸이 오지
-    않은 녹음(스크립트가 돌지 않는 브라우저)은 None — 화자 분리가 스스로 추정한다.
+    업로드 화면은 고른 파일 줄마다 speaker_counts 칸을 하나씩 두고 파일과 같은 순서로 보낸다(텍스트 파일 줄은
+    빈 숨은 칸). 그래서 n번째 파일에 n번째 값이 붙는다. 텍스트 파일은 화자 분리를 하지 않으므로 값을 무시한다.
+    비워 둔 칸, 또는 칸이 오지 않은 파일(스크립트가 돌지 않는 브라우저)은 None — 화자 분리가 스스로 추정한다.
     """
     raws = request.POST.getlist("speaker_counts")
-    counts, errors = [], []
-    for index, recording in enumerate(recordings):
+    counts, errors = {}, []
+    for index, upload in enumerate(uploads):
         raw = raws[index].strip() if index < len(raws) else ""
-        if not raw:
-            counts.append(None)
+        if _is_text_upload(upload):
+            counts[upload] = None
+        elif not raw:
+            counts[upload] = None
         elif raw.isdigit() and 1 <= int(raw) <= MAX_SPEAKER_COUNT:
-            counts.append(int(raw))
+            counts[upload] = int(raw)
         else:
-            counts.append(None)
+            counts[upload] = None
             errors.append("%s: 말한 사람 수는 1~%d 사이 숫자로 적어 주세요(모르면 비워 두세요)."
-                          % (recording.name, MAX_SPEAKER_COUNT))
+                          % (upload.name, MAX_SPEAKER_COUNT))
     return counts, errors
 
 
 def _text_file_error(text_file):
-    """텍스트 파일 칸에 올린 파일 하나를 검사한다. 읽을 수 없거나 빈 파일은 처리 단계까지 보내지 않는다."""
-    extension = os.path.splitext(text_file.name)[1].lower()
-    if extension not in TEXT_TRANSCRIPT_EXTENSIONS:
-        allowed = ", ".join(sorted(ext.lstrip(".") for ext in TEXT_TRANSCRIPT_EXTENSIONS))
-        return "%s: 텍스트 파일 칸에는 %s 파일만 올릴 수 있어요." % (text_file.name, allowed)
+    """텍스트 파일로 분류된 파일 하나를 검사한다. 읽을 수 없거나 빈 파일은 처리 단계까지 보내지 않는다."""
     if text_file.size > MAX_TEXT_TRANSCRIPT_BYTES:
         return "%s: 텍스트 파일이 너무 큽니다 (5MB 이하만 가능)." % text_file.name
     try:
@@ -259,6 +270,8 @@ def _participant_context(meeting, user):
     live_recordings = dict(meeting.live_sessions.exclude(recording=None).values_list("recording_id", "error"))
     context = {"live_active": live_active, "live_started": live_started, "live_paused": live_paused,
                "live_banner": live_banner, "host_id": meeting.host_id,
+               # 파일 칸에서 고른 파일의 아이콘을 고르는 데만 쓴다(실제 분류는 _split_uploads).
+               "text_extensions": sorted(TEXT_TRANSCRIPT_EXTENSIONS),
                # 회의 파일 목록에서 '실시간 녹음'으로 표시할 녹음(실시간 세션을 끝내며 조각을 합친 것).
                "live_recording_ids": set(live_recordings),
                "live_partial_recording_ids": {recording_id for recording_id, warning in live_recordings.items() if warning}}
@@ -293,9 +306,9 @@ def meeting_detail(request, meeting_id):
     meeting = _meeting(request, meeting_id)
     error = None
     if request.method == "POST":
-        # 녹음 칸과 텍스트 파일 칸 — 화면에서 여러 개를 쌓아 두었다가 한 번에 제출한다.
-        recordings = request.FILES.getlist("recording")
-        text_files = request.FILES.getlist("text_file")
+        # 파일 칸 하나 — 화면에서 녹음·텍스트 파일을 섞어 여러 개 쌓아 두었다가 한 번에 제출한다. 종류는 여기서 가른다.
+        files = request.FILES.getlist("files")
+        recordings, text_files = _split_uploads(files)
         uploads = recordings + text_files
         if request.POST.get("action") == "delete_meeting":
             if meeting.host_id != request.user.id:
@@ -316,7 +329,7 @@ def meeting_detail(request, meeting_id):
                       + [e for e in map(_text_file_error, text_files) if e])
             if not errors:
                 errors = _duplicate_text_errors(meeting, text_files)
-            speaker_counts, speaker_errors = _speaker_counts(request, recordings)
+            speaker_counts, speaker_errors = _speaker_counts(request, files)
             errors.extend(speaker_errors)
             error = "\n".join(errors) or None
         if error:
@@ -341,9 +354,9 @@ def meeting_detail(request, meeting_id):
             added = [
                 Recording.objects.create(
                     meeting=meeting, file=upload, status=Recording.STATUS_PROCESSING,
-                    speaker_count=speaker_counts[index] if index < len(recordings) else None,
+                    speaker_count=speaker_counts.get(upload),
                 )
-                for index, upload in enumerate(uploads)
+                for upload in uploads
             ]
             tasks.start_processing(*registered, *(r.id for r in added))
         if request.POST.get("action") == "end":
