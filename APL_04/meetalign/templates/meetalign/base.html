@@ -166,6 +166,11 @@
 
   .field { display:flex; flex-direction:column; gap:7px; margin:16px 0; }
   .field label, .field > span.label { font-size:.86rem; font-weight:700; color:var(--ink-soft); }
+  /* 말한 사람 수 칸 — 회의 화면의 녹음 목록·업로드 목록과 실시간 바가 같은 모양을 쓴다. */
+  .speakers-edit { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin-top:6px; font-size:.82rem; color:var(--ink-soft); }
+  .speakers-edit label { display:inline-flex; align-items:center; gap:4px; margin:0; font-weight:600; }
+  .speakers-edit input { width:64px; padding:3px 6px; margin:0; }
+  .speakers-edit .muted { font-size:.78rem; }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 
   input[type=text], input:not([type]), input[type=password], input[type=date], input[type=file], textarea {

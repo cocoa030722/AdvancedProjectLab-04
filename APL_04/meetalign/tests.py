@@ -6652,6 +6652,29 @@ class LiveSessionTests(TestCase):
     def _state(self, session, client=None):
         return (client or self.client).get(self._url("live_state", session)).json()
 
+    def test_the_live_bar_asks_for_the_speaker_count_like_the_meeting_screen(self):
+        """인원 입력이 회의 화면(.speakers-edit)과 같은 모양·같은 문구여야 한다 — 같은 값을 묻는 칸이다."""
+        session = self._start()
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        self.assertIn('class="speakers-edit"', page)
+        self.assertIn("말한 사람", page)
+        self.assertIn("명</label>", page)  # aria-label이 아니라 눈에 보이는 글자로 묻는다
+        self.assertIn('placeholder="자동"', page)
+        self.assertNotIn('placeholder="인원"', page)
+        self.assertIn('max="20"', page)  # max_speakers 컨텍스트를 그대로 쓴다
+        # 회의 화면의 모양은 바뀌지 않는다 — 공용 스타일이 base.html로 옮겨 간 뒤에도 같다.
+        detail = self.client.get(reverse("meeting_detail", args=[self.meeting.id])).content.decode()
+        self.assertIn("말한 사람", detail)
+        # 공용 규칙이 base.html로 옮겨 가도 회의 화면이 같은 모양이어야 한다 — 글자만 보면 규칙이 사라져도 통과한다.
+        self.assertIn(".speakers-edit input { width:64px", detail)
+        # Review Focus 5: 인원 검증은 느슨해지지 않는다. 거절하면 302가 아니라 200으로 에러 화면을 렌더한다.
+        recording = Recording.objects.create(meeting=self.meeting, file=SimpleUploadedFile("r.wav", b"x"),
+                                             status=Recording.STATUS_READY)
+        over = self.client.post(reverse("recording_speakers", args=[self.meeting.id, recording.id]),
+                                {"speaker_count": "21"})
+        self.assertContains(over, "말한 사람 수는 1~20 사이 숫자로 적어 주세요(모르면 비워 두세요).")
+        self.assertIsNone(Recording.objects.get(pk=recording.pk).speaker_count)
+
     # ---- 시작과 권한 ----
 
     def test_viewing_a_just_resumed_session_does_not_pause_it(self):
@@ -7284,24 +7307,92 @@ class LiveSessionTests(TestCase):
         self.assertIn('var PROGRESS = { busy: "판단 중", waiting: "다음 판단까지 대기 중", idle: "입력이 없음" };', page)
         self.assertIn('if (state === "waiting" && a.seconds) label += " · " + a.seconds + "초 남음";', page)
 
-    def test_the_host_sets_the_judging_delay_with_a_slider(self):
+    def test_a_new_ambiguity_flashes_the_screen_edges_for_everyone(self):
+        """회의를 진행하며 화면을 안 보고 있으면 주황 테두리 한 줄로는 놓친다 — 주변시에 걸리게 가장자리를 쓴다."""
+        session = self._start()
+        for client in (self.client, self.member_client):
+            page = client.get(self._url("live_session", session)).content.decode()
+            self.assertIn('id="live-alert"', page)
+            self.assertIn("⚠ 애매한 점", page)  # 빨강만으로 알리지 않는다(적색약)
+            # 1초 폴링마다 다시 그려지는 목록 '밖'에 있어야 애니메이션이 살아남는다.
+            self.assertLess(page.index('id="live-alert"'), page.index('id="live-flags"'))
+            self.assertIn("prefers-reduced-motion", page)
+            self.assertIn("1.5s", page)  # 초당 0.67회 — WCAG 2.3.1(초당 3회) 아래
+            # Review Focus 3: 끝난 세션에서는 울리지 않는다.
+            # 번쩍임 가드는 이번 응답의 status를 봐야 한다. renderFlags는 render가 클로저 status를 갱신하기
+            # 전에 불리므로, 클로저 변수를 읽으면 직전 폴링의 status로 판단한다 — 마지막 분석이 올린 애매한 점과
+            # status="ended"가 같은 응답에 담기면 끝난 세션에서 빨갛게 번쩍인다. 옆의 paintProgress는 이미
+            # status를 인자로 받는 방식으로 이 문제를 풀어 뒀다.
+            self.assertIn('if (fresh.length && sessionStatus !== "ended") flashAlert();', page)
+            self.assertIn("renderFlags(state.flags, state.status)", page)
+
+    def test_the_first_render_does_not_flash_for_ambiguities_that_were_already_there(self):
+        """Review Focus 4 — 입장할 때마다 번쩍이면 알림의 뜻이 없어진다. seenFlags가 null인 첫 렌더는 fresh가 비어 있다."""
+        session = self._start()
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        # 첫 렌더에서 fresh를 비워 두는 가드는 이미 있다. 번쩍임이 그 fresh에 묶여 있어야 의미가 있다 —
+        # 번쩍임을 flags.length 같은 다른 값으로 발동하면 입장할 때마다 울린다.
+        self.assertIn("if (seenFlags) flags.forEach", page)
+        self.assertLess(page.index("if (seenFlags) flags.forEach"), page.index("flashAlert()"))
+        self.assertNotIn("flags.length && ", page)
+
+    def test_the_host_picks_the_judging_interval_from_three_choices(self):
+        """'판단 딜레이 시간' + 초 슬라이더는 뭘 정하는지도, 바꾸면 뭐가 달라지는지도 읽히지 않았다."""
         session = self._start()
         url = self._url("live_control", session)
+        # 서버는 그대로다 — 5초 단위로 맞추고, 팀원은 거절한다.
         self.assertEqual(self.member_client.post(url, {"action": "interval", "seconds": "30"}).status_code, 403)
-        self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "32"}).json()["interval"], 30)  # 5초 단위
+        self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "32"}).json()["interval"], 30)
         self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "999"}).json()["interval"], 60)
         self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "1"}).json()["interval"], 5)
         self.assertEqual(self.client.post(url, {"action": "interval", "seconds": "abc"}).status_code, 400)
+        # 팀원 화면이 진행자를 따라가는 길 — live_state가 analysis.interval을 실어 보내야 paintDelay가 그린다.
         self.client.post(url, {"action": "interval", "seconds": "45"})
         self.assertEqual(self._state(session, client=self.member_client)["analysis"]["interval"], 45)
+        self.client.post(url, {"action": "interval", "seconds": "5"})
         host_page = self.client.get(self._url("live_session", session)).content.decode()
-        self.assertIn("<label for=\"live-delay\">판단 딜레이 시간</label>", host_page)
-        self.assertIn('type="range" id="live-delay" min="5" max="60" step="5"\n        value="45">', host_page)
-        self.assertLess(host_page.index('id="live-delay"'), host_page.index('id="live-flags"'))
-        self.assertIn('<small class="live-delay-note">(딜레이 시간이 너무 짧으면 LLM 한도가 빨리 소모될 수 있습니다)</small>',
-                      host_page)
-        member_page = self.member_client.get(self._url("live_session", session)).content.decode()
-        self.assertIn('value="45" disabled title="진행자가 정해요">', member_page)
+        self.assertIn("AI가 애매한 점을 찾는 간격", host_page)
+        self.assertNotIn("판단 딜레이 시간", host_page)
+        self.assertNotIn('type="range"', host_page)
+        self.assertNotIn("LLM 한도가 빨리 소모될 수 있습니다", host_page)
+        for name, secs, why in (("빠르게", "5", "바로 짚어 주지만 한도가 빨리 줄어요"),
+                                ("보통", "15", "대부분 이걸로 충분해요"),
+                                ("아껴 쓰기", "60", "한도를 아끼지만 늦게 알려 줘요")):
+            self.assertIn(name, host_page)
+            self.assertIn(why, host_page)
+            self.assertIn('value="%s"' % secs, host_page)
+        self.assertIn('value="5" checked', host_page)  # 지금 5초이므로 '빠르게'가 체크된다
+        self.assertLess(host_page.index('id="live-delay-row"'), host_page.index('id="live-flags"'))
+
+    def test_the_tradeoff_sentences_are_readable_enough_to_decide_from(self):
+        """고르면 무엇을 잃는지는 이 문장에만 있다 — 화면에서 가장 안 읽히는 글자면 안 된다.
+
+        --muted(#8a8178)는 흰 배경에서 약 3.8:1, 선택된 줄의 --brand-soft(#e3f4f1)에서는 약 3.4:1로
+        WCAG AA(4.5:1)에 못 미친다. --ink-soft(#44403c)는 약 9.7:1이고, 이 파일의 다른 보조 글자도
+        모두 --ink-soft를 쓴다.
+        """
+        session = self._start()
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        self.assertIn(".live-delay-pick .wh { color:var(--ink-soft)", page)
+        self.assertNotIn(".live-delay-pick .wh { color:var(--muted)", page)
+
+    def test_an_interval_that_is_not_one_of_the_three_choices_is_shown_as_is(self):
+        """Review Focus 1 — 이 변경 전에 슬라이더로 45초를 정한 세션. 체크된 칸이 실제 동작과 달라선 안 된다."""
+        session = self._start()
+        self.client.post(self._url("live_control", session), {"action": "interval", "seconds": "45"})
+        page = self.client.get(self._url("live_session", session)).content.decode()
+        self.assertIn("지금 45초마다", page)
+        self.assertNotIn("checked", page[page.index('id="live-delay-row"'):page.index('id="live-flags"')])
+
+    def test_a_member_cannot_change_the_judging_interval(self):
+        """Review Focus 2 — 팀원 화면은 진행자를 따라 보여 주기만 한다."""
+        session = self._start()
+        self.client.post(self._url("live_control", session), {"action": "interval", "seconds": "60"})
+        page = self.member_client.get(self._url("live_session", session)).content.decode()
+        row = page[page.index('id="live-delay-row"'):page.index('id="live-flags"')]
+        self.assertEqual(row.count("disabled"), 3)
+        self.assertIn("진행자가 정해요", row)
+        self.assertIn('value="60" checked', row)
 
     def test_a_chunk_transcribed_after_pausing_is_judged_without_waiting(self):
         """일시정지를 누를 때 마지막 조각은 아직 전사 중이라, 이어서 녹음할 때까지 '곧 판단해요'에 멈춰 있었다."""
