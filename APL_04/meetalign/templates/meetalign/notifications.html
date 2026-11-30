@@ -2,7 +2,7 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>알림</h1>
+    <h1><a href="{% url 'index' %}" class="crumb-link" id="notifications-back">뒤로 가기</a> <span class="crumb-sep">/</span> 알림</h1>
     <div class="sub">새로 공개되거나 수정된 결정이 있는 회의를 알려드려요.</div>
   </div>
   {% if unread_notifications %}
@@ -36,4 +36,15 @@
   <div class="empty">새 알림이 없어요. 읽은 알림은 자동으로 지워져요.</div>
   {% endif %}
 </div>
+<script>
+  // 알림은 어느 화면에서든 위쪽 종 아이콘으로 연다 — 뒤로 가기는 알림을 열기 전 화면으로 돌아간다. 이 사이트에서 넘어온 게
+  // 아니면(주소로 바로 들어왔으면) 링크 그대로 '내 팀'으로 간다.
+  (function () {
+    var back = document.getElementById("notifications-back");
+    var fromHere = document.referrer && document.referrer.indexOf(location.origin + "/") === 0
+      && document.referrer.indexOf("/notifications/") < 0;
+    if (!back || !fromHere || history.length < 2) return;
+    back.addEventListener("click", function (e) { e.preventDefault(); history.back(); });
+  })();
+</script>
 {% endblock %}

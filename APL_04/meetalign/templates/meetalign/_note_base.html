@@ -1,0 +1,26 @@
+{% comment %}
+  포스트잇·필기체·연필 도형 공용 재료 — 회의 화면(_spread_styles.html)과 회의 안 화면(_note_styles.html)이 함께 쓴다.
+  도서관 모양(서가로 보기)일 때만 필기체 글꼴을 받는다. 연필 도형은 손으로 그린 SVG 선(preserveAspectRatio=none이라 단추
+  크기에 맞춰 늘어나고, 선 굵기는 그대로다).
+{% endcomment %}
+{% if not plain_view %}<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gaegu:wght@400;700&family=Nanum+Pen+Script&display=swap">{% endif %}
+<style>
+  /* 메모지 색은 채도를 낮춘 차분한 색 — 쨍한 형광 색은 눈이 피로하다. 종이와는 테두리·그림자로 구분한다. */
+  body.book-page {
+    --hand:"Gaegu", "Nanum Pen Script", "Comic Sans MS", cursive;
+    --pen:"Nanum Pen Script", "Gaegu", cursive;
+    --note-ink:#1f190a; --note-muted:#3d3420; --note-edge:rgba(42,34,16,.42);
+    --read:var(--font, "Pretendard", system-ui, sans-serif);
+    --note-yellow:#f2e3a0; --note-pink:#efcfd8; --note-mint:#cde6d4; --note-blue:#cadfec; --note-orange:#f1d4ae;
+    --note-lilac:#ddd3ec; --note-gray:#e3e3e0; --note-red:#efc3bd;
+    --pencil-circle-blue:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 70' preserveAspectRatio='none'%3E%3Cpath d='M20 42 C12 16 70 5 114 7 C162 9 194 22 189 41 C184 61 128 67 90 64 C46 61 13 55 16 35 C19 20 47 11 76 9' fill='none' stroke='%231d3a9e' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --pencil-circle-red:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 70' preserveAspectRatio='none'%3E%3Cpath d='M20 42 C12 16 70 5 114 7 C162 9 194 22 189 41 C184 61 128 67 90 64 C46 61 13 55 16 35 C19 20 47 11 76 9' fill='none' stroke='%23b71c1c' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --pencil-circle-green:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 70' preserveAspectRatio='none'%3E%3Cpath d='M20 42 C12 16 70 5 114 7 C162 9 194 22 189 41 C184 61 128 67 90 64 C46 61 13 55 16 35 C19 20 47 11 76 9' fill='none' stroke='%231b5e20' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --pencil-circle-amber:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 70' preserveAspectRatio='none'%3E%3Cpath d='M20 42 C12 16 70 5 114 7 C162 9 194 22 189 41 C184 61 128 67 90 64 C46 61 13 55 16 35 C19 20 47 11 76 9' fill='none' stroke='%2392400e' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --pencil-circle-graphite:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 70' preserveAspectRatio='none'%3E%3Cpath d='M20 42 C12 16 70 5 114 7 C162 9 194 22 189 41 C184 61 128 67 90 64 C46 61 13 55 16 35 C19 20 47 11 76 9' fill='none' stroke='%2327272a' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --pencil-rect:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 62' preserveAspectRatio='none'%3E%3Cpath d='M6 9 L194 5 M191 2 L196 56 M198 52 L5 57 M8 60 L4 7 M5 11 L192 8' fill='none' stroke='%2327272a' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --pencil-rect-red:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 62' preserveAspectRatio='none'%3E%3Cpath d='M6 9 L194 5 M191 2 L196 56 M198 52 L5 57 M8 60 L4 7 M5 11 L192 8' fill='none' stroke='%23b71c1c' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+    --pencil-under:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 16' preserveAspectRatio='none'%3E%3Cpath d='M3 10 C42 4 82 14 122 8 S188 5 197 10' fill='none' stroke='%2327272a' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+  }
+</style>

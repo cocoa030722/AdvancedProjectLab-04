@@ -1,5 +1,6 @@
 {% extends "meetalign/base.html" %}
-{% block head %}{% if meeting.processing_status == "processing" %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block container_class %} note-page{% endblock %}
+{% block head %}{% include "meetalign/_note_styles.html" %}{% if meeting.processing_status == "processing" %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>

@@ -1,8 +1,9 @@
 {% extends "meetalign/base.html" %}
+{% block body_class %}{% if not plain_view %}shelf-page{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
-    <h1><a href="{% url 'index' %}" class="crumb-link">뒤로 가기</a> <span class="crumb-sep">/</span> {{ team.name }}</h1>
+    <h1><a href="{% url 'index' %}" class="crumb-link">뒤로 가기</a> <span class="crumb-sep">/</span> <span class="page-title-text">{{ team.name }}</span></h1>
   </div>
   <div class="row" style="gap:8px">
     {% if team.created_by_id == user.id %}
@@ -25,9 +26,19 @@
   <span style="flex:1 1 200px">초대 코드: <b id="invite-code-text">{{ team.invite_code }}</b> — 팀원에게 공유해서 참여시키세요.</span>
   <button type="button" class="btn sm secondary" style="flex:0 0 auto;white-space:nowrap;margin-left:auto" onclick="navigator.clipboard.writeText('{{ team.invite_code }}').then(() => { this.textContent='복사됨'; setTimeout(() => this.textContent='복사', 1500); })">복사</button>
 </div>
-<ul class="plain">
+{% comment %}
+  원형 책장(_bookshelf.html)이 이 목록을 읽어 회의마다 책 한 권으로 꽂는다(앞의 것이 맨 위). 결정 알림은 빨간 책갈피,
+  D-1 마감은 주황 책갈피, 종료된 회의는 바랜 색이다. 스크립트가 없으면 이 목록이 그대로 보인다.
+{% endcomment %}
+{% include "meetalign/_shelf_toolbar_slot.html" %}
+<ul class="plain" data-bookshelf data-shelf-title="{{ team.name }}" data-shelf-sub="회의 {{ rows|length }}개">
 {% for row in rows %}{% with m=row.meeting %}
-  <li class="item">
+  <li class="item" data-book-url="{% url 'meeting_detail' m.id %}" data-book-title="{{ m.title }}"
+    data-book-meta="{{ m.created_at|date:"Y.m.d" }}{% if m.deadline %} · 마감 {{ m.deadline|date:"Y.m.d" }}{% endif %}"
+    data-book-key="meeting-{{ m.id }}"
+    data-book-badges="{% if m.ended %}종료|{% endif %}{% if m.is_due_tomorrow %}D-1 마감|{% endif %}{% if row.notice %}{{ row.notice_label }}{% endif %}"
+    data-book-flag="{% if row.notice %}notice{% elif m.is_due_tomorrow %}due{% endif %}"{% if m.ended %} data-book-faded="1"{% endif %}
+    {% if row.notice %}data-book-extra-url="{% url 'decision_ack' m.id %}" data-book-extra-label="결정 확인"{% endif %}>
     <div class="item-main">
       <span class="item-icon">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="15" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>
@@ -50,4 +61,5 @@
   <li class="empty"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11V6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v5"/><path d="M4 11h4.5a1 1 0 0 1 .9.55L10.5 14h3l1.1-2.45a1 1 0 0 1 .9-.55H20"/><path d="M4 11v6a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6"/></svg>아직 회의가 없습니다. 첫 회의를 만들어 보세요.</li>
 {% endfor %}
 </ul>
+{% include "meetalign/_bookshelf.html" %}
 {% endblock %}

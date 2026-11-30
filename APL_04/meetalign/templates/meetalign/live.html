@@ -1,4 +1,6 @@
 {% extends "meetalign/base.html" %}
+{% block container_class %} note-page{% endblock %}
+{% block head %}{% include "meetalign/_note_styles.html" %}{% endblock %}
 {% block content %}
 {% comment %}
   실시간 회의 세션(meetalign.live). 회의를 멈추지 않고 애매한 점만 빠르게 짚는 화면이라, AI가 올린 애매한 점을 대화창처럼

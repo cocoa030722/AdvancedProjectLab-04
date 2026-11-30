@@ -1,0 +1,196 @@
+{% comment %}
+  회의 안 화면(회의록·회의록 생성·결정 확인·LLM과의 대화·익명 대화창·실시간 회의)의 포스트잇 모양 — 도서관 모양(서가로
+  보기, body.book-page)일 때만 걸린다. 회의 화면(_spread_styles.html)과 같은 재료(_note_base.html)를 쓴다.
+  - 책은 한 쪽짜리 공책: 가운데 접힌 자국 대신 왼쪽에 빨간 여백선. 제목은 펜 글씨 + 연필 밑줄.
+  - 내용을 감싼 큰 카드는 비우고, 그 안의 부품을 포스트잇으로 붙인다 — 목록 항목·결정 카드·안내·말풍선·빈 상태.
+    글이 긴 회의록·녹취는 줄 쳐진 노란 메모지.
+  - 버튼은 연필 도형(주요 = 파란 동그라미, 보조 = 연필 네모, 지우기·되돌리기 = 빨간 네모), 상태는 색연필 동그라미.
+  - 화면 아래에 고정된 이전·다음 줄(.step-nav)은 스크립트가 body 바로 아래로 옮기므로 main 밖에서도 잡는다.
+{% endcomment %}
+{% include "meetalign/_note_base.html" %}
+<style>
+  /* ---- 한 쪽짜리 공책 ---- */
+  body.book-page main.container.note-page {
+    padding:44px 56px 60px 84px; font-family:var(--read); font-size:1rem; color:var(--note-ink);
+    background:
+      linear-gradient(90deg, transparent 58px, rgba(220,38,38,.42) 58px, rgba(220,38,38,.42) 59.5px, transparent 59.5px),
+      #fffcf5; }
+  body.book-page main.container.note-page :is(input, select, textarea) { font-family:inherit; }
+  body.book-page main.container.note-page .muted,
+  body.book-page main.container.note-page .meta,
+  body.book-page main.container.note-page .sub { color:var(--note-muted); }
+
+  /* ---- 머리말 — 뒤로 가기는 연필 네모, 제목은 펜 글씨 + 밑줄 ---- */
+  body.book-page main.container.note-page .page-head { margin-bottom:26px; padding-bottom:12px;
+    background:var(--pencil-under) left bottom / 100% 11px no-repeat; }
+  body.book-page main.container.note-page .page-head h1 { font-family:var(--pen); font-size:2.7rem; font-weight:400; line-height:1.05;
+    color:var(--note-ink); gap:16px; }
+  body.book-page main.container.note-page .page-head h1 .crumb-link {
+    padding:6px 18px; border:0; border-radius:0; box-shadow:none; background:var(--pencil-rect) center / 100% 100% no-repeat transparent;
+    font-family:var(--hand); font-size:1.05rem; font-weight:700; color:var(--note-ink); transform:rotate(-1.5deg); }
+  body.book-page main.container.note-page .page-head h1 .crumb-link:hover { background-color:transparent; color:var(--note-ink);
+    transform:rotate(-3deg) scale(1.05); }
+  body.book-page main.container.note-page .page-head .sub,
+  body.book-page main.container.note-page .page-head p { font-size:1.08rem; margin-top:6px; }
+
+  /* ---- 장 제목 ---- */
+  body.book-page main.container.note-page h2.section-title { display:block; margin:26px 0 16px; padding:0 0 10px; border:0;
+    background:var(--pencil-under) left bottom / min(100%, 360px) 10px no-repeat;
+    font-family:var(--pen); font-size:1.95rem; font-weight:400; line-height:1.1; color:var(--note-ink); }
+
+  /* ---- 큰 카드는 비우고 안의 부품을 포스트잇으로 ---- */
+  body.book-page main.container.note-page .card.elevated:not(.live-bar) { background:transparent; border:0; box-shadow:none;
+    padding:0; animation:none; }
+  body.book-page main.container.note-page .card.elevated > .item-icon:first-child { display:none; }
+  body.book-page main.container.note-page .item-icon { border:0; border-radius:0; color:var(--note-ink);
+    background:var(--pencil-circle-graphite) center / 100% 100% no-repeat; }
+
+  /* 포스트잇 공통 */
+  body.book-page main.container.note-page .item,
+  body.book-page main.container.note-page .notice,
+  body.book-page main.container.note-page .success,
+  body.book-page main.container.note-page .error,
+  body.book-page main.container.note-page .empty,
+  body.book-page main.container.note-page .bubble,
+  body.book-page main.container.note-page .live-bubble,
+  body.book-page main.container.note-page .live-bar,
+  body.book-page main.container.note-page .live-empty {
+    --note:var(--note-yellow); --tilt:0deg;
+    position:relative; border:1.5px solid var(--note-edge) !important; border-radius:2px 2px 16px 2px / 2px 2px 7px 2px;
+    background:var(--note) !important; color:var(--note-ink) !important; transform:rotate(calc(var(--tilt) * .35));
+    box-shadow:0 1px 1px rgba(0,0,0,.08), 0 3px 0 -1px rgba(42,34,16,.16), 6px 12px 18px -8px rgba(40,30,0,.42); }
+  /* 테이프 — 넓은 메모 위 가운데 */
+  body.book-page main.container.note-page .item::before,
+  body.book-page main.container.note-page .notice::before,
+  body.book-page main.container.note-page .success::before,
+  body.book-page main.container.note-page .error::before,
+  body.book-page main.container.note-page .empty::before,
+  body.book-page main.container.note-page .live-empty::before {
+    content:""; position:absolute; top:-10px; left:50%; width:78px; height:20px; margin-left:-39px; z-index:1;
+    background:rgba(255,255,255,.58); border-left:1px dashed rgba(0,0,0,.08); border-right:1px dashed rgba(0,0,0,.08);
+    box-shadow:0 1px 2px rgba(0,0,0,.14); transform:rotate(-2deg); pointer-events:none; }
+
+  /* 목록 항목·결정 카드 — 색을 번갈아, 살짝씩 기울여 */
+  body.book-page main.container.note-page .item { padding:24px 20px 18px; margin-bottom:28px; }
+  body.book-page main.container.note-page .item:hover { transform:rotate(calc(var(--tilt) * .35)); box-shadow:0 1px 1px rgba(0,0,0,.08),
+    12px 18px 20px -12px rgba(40,30,0,.55); }
+  body.book-page main.container.note-page .item:nth-of-type(5n+1) { --note:var(--note-yellow); --tilt:-.5deg; }
+  body.book-page main.container.note-page .item:nth-of-type(5n+2) { --note:var(--note-pink); --tilt:.45deg; }
+  body.book-page main.container.note-page .item:nth-of-type(5n+3) { --note:var(--note-mint); --tilt:-.3deg; }
+  body.book-page main.container.note-page .item:nth-of-type(5n+4) { --note:var(--note-blue); --tilt:.5deg; }
+  body.book-page main.container.note-page .item:nth-of-type(5n) { --note:var(--note-orange); --tilt:-.4deg; }
+  body.book-page main.container.note-page ul.plain:has(> .item) { padding-top:10px; }
+  /* 포스트잇 안의 포스트잇(카드 속 안내·말풍선)은 기울이지 않고 테이프도 떼어 낸다 */
+  body.book-page main.container.note-page :is(.item, .notice) :is(.notice, .success, .error, .bubble, .item) { --tilt:0deg; box-shadow:none;
+    background:rgba(255,255,255,.5) !important; border:1.5px dashed rgba(42,34,16,.35) !important; }
+  body.book-page main.container.note-page :is(.item, .notice) :is(.notice, .success, .error, .item)::before { display:none; }
+  body.book-page main.container.note-page .item .title { font-family:var(--hand); font-size:1.3rem; font-weight:700; line-height:1.2;
+    color:var(--note-ink); }
+
+  /* 안내 — 종류마다 색 */
+  body.book-page main.container.note-page .notice { --tilt:-.4deg; margin:24px 4px; padding:18px 18px 14px; }
+  body.book-page main.container.note-page .success { --note:var(--note-mint); --tilt:.4deg; margin:18px 4px; padding:18px 18px 14px; }
+  body.book-page main.container.note-page .error { --note:var(--note-red); --tilt:-.5deg; margin:18px 4px; padding:18px 18px 14px; }
+  body.book-page main.container.note-page .empty,
+  body.book-page main.container.note-page .live-empty { --note:var(--note-blue); --tilt:.6deg; margin:22px auto; padding:30px 20px 24px;
+    max-width:520px; font-size:1.15rem; }
+
+  /* 말풍선(LLM 답변·주최자 답변·실시간 애매한 점) — 하늘색 메모 */
+  body.book-page main.container.note-page .bubble { --note:var(--note-blue); --tilt:.3deg; padding:16px 18px; font-size:1.08rem; }
+  body.book-page main.container.note-page .live-bubble { --note:var(--note-yellow); --tilt:-.3deg; }
+  body.book-page main.container.note-page .live-feed > li:nth-child(even) .live-bubble { --note:var(--note-pink); --tilt:.35deg; }
+  body.book-page main.container.note-page .live-avatar { border-radius:0; background:var(--pencil-circle-amber) center / 100% 100% no-repeat;
+    color:#92400e; font-family:var(--hand); font-size:.95rem; }
+  body.book-page main.container.note-page .live-bubble .phrase { font-family:var(--hand); font-size:1.2rem; font-weight:700; }
+
+  /* 회의록·녹취 원문 — 줄 쳐진 노란 메모지 */
+  body.book-page main.container.note-page .record,
+  body.book-page main.container.note-page .live-log-scroll {
+    border:0; border-radius:2px 2px 14px 2px; padding:18px 20px 18px 50px; line-height:32px; font-size:1rem; color:var(--note-ink);
+    background:
+      linear-gradient(90deg, transparent 34px, rgba(220,38,38,.5) 34px, rgba(220,38,38,.5) 35.5px, transparent 35.5px),
+      repeating-linear-gradient(180deg, transparent 0 31px, rgba(37,99,235,.13) 31px 32px),
+      var(--note-yellow);
+    background-attachment:local;
+    box-shadow:0 1px 1px rgba(0,0,0,.08), 0 3px 0 -1px rgba(42,34,16,.16), 6px 12px 18px -8px rgba(40,30,0,.42); }
+  body.book-page main.container.note-page .live-log-block { border-bottom:0; }
+  body.book-page main.container.note-page .live-log-block .line { line-height:32px; padding:0; }
+  body.book-page main.container.note-page details > summary { font-family:var(--pen); font-size:1.45rem; cursor:pointer; margin:18px 0 6px; }
+
+  /* 실시간 회의 조작 줄 — 위에 붙은 넓은 노란 메모 */
+  body.book-page main.container.note-page .live-bar { position:sticky; padding:16px 18px; }
+
+  /* 진행 막대 — 연필 테두리 안을 빗금으로 칠한다 */
+  body.book-page main.container.note-page .progress-track { height:14px; border:2px solid var(--note-ink); border-radius:8px 3px 9px 4px;
+    background:transparent; }
+  body.book-page main.container.note-page .progress-fill { background:repeating-linear-gradient(45deg, #1e40af 0 2px, transparent 2px 6px); }
+  body.book-page main.container.note-page .live-meter { border:1.5px solid var(--note-ink); background:transparent; }
+  body.book-page main.container.note-page .live-meter span { background:repeating-linear-gradient(45deg, #166534 0 2px, transparent 2px 5px); }
+
+  /* 입력칸 — 점선 밑줄 */
+  body.book-page main.container.note-page :is(input:not([type=radio]):not([type=checkbox]):not([type=range]):not([type=hidden]), select, textarea) {
+    border:0; border-bottom:2px dashed rgba(42,34,16,.55); border-radius:0; background:rgba(255,255,255,.45); box-shadow:none;
+    font-size:1.1rem; color:var(--note-ink); }
+  body.book-page main.container.note-page :is(input, select, textarea):focus { outline:2px dashed #1e40af; outline-offset:2px; }
+  body.book-page main.container.note-page input[type=radio] { accent-color:#1e40af; }
+
+  /* ---- 상태 — 색연필 동그라미 ---- */
+  body.book-page main.container.note-page .badge {
+    display:inline-block; padding:4px 14px 5px; border:0; border-radius:0; box-shadow:none;
+    background:var(--pencil-circle-amber) center / 100% 100% no-repeat; color:#92400e;
+    font-family:var(--hand); font-weight:700; font-size:.98rem; letter-spacing:0; transform:rotate(-3deg); }
+  body.book-page main.container.note-page :is(.badge.failed, .badge.due) { background-image:var(--pencil-circle-red); color:#b91c1c; }
+  body.book-page main.container.note-page .badge.done { background-image:var(--pencil-circle-green); color:#166534; }
+  body.book-page main.container.note-page .badge.processing { background-image:var(--pencil-circle-blue); color:#1e40af; }
+  body.book-page main.container.note-page .badge.ended { background-image:var(--pencil-circle-graphite); color:#3f3f46; }
+
+  /* ---- 버튼 — 연필로 그린 도형 ---- */
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button) {
+    display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:10px 24px; width:auto;
+    border:0; border-radius:0; box-shadow:none; filter:none;
+    background:var(--pencil-rect) center / 100% 100% no-repeat transparent; color:var(--note-ink);
+    font-family:var(--hand); font-size:1.12rem; font-weight:700; letter-spacing:0; text-decoration:none;
+    transition:transform .16s ease; cursor:pointer; }
+  /* 주요 버튼 — 파란 동그라미(작은 단추도 주요면 동그라미 — 고른 쪽이 동그라미로 보인다) */
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button):not(.secondary):not(.ghost):not(.danger) {
+    padding:12px 30px; background-image:var(--pencil-circle-blue); color:#1e3a8a; }
+  /* 실시간 녹음 — 빨간 동그라미 */
+  body.book-page main.container.note-page .live-bar .btn.lg:not(.secondary) { padding:16px 40px; background-image:var(--pencil-circle-red);
+    color:#b91c1c; font-size:1.3rem; }
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button).ghost,
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button).danger {
+    background-image:var(--pencil-rect-red); color:#b91c1c; }
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button).sm { padding:5px 14px; font-size:1rem; }
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button):not(.secondary):not(.ghost):not(.danger).sm {
+    padding:8px 22px; }
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button):hover {
+    transform:rotate(-2.5deg) scale(1.05); filter:none; text-decoration:none; background-color:transparent; }
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button):active { transform:rotate(1deg) scale(.97); }
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button):focus-visible {
+    outline:2.5px dashed #1e40af; outline-offset:3px; }
+  :is(body.book-page main.container.note-page, body.book-page .step-nav) :is(.btn, button):disabled {
+    opacity:.45; transform:none; cursor:not-allowed; }
+  /* 작은 동그라미 단추(지우기·닫기·최신 말 보기)는 제자리 크기 그대로 */
+  body.book-page main.container.note-page :is(.live-dismiss, .transcript-close) { padding:0; width:30px; height:30px;
+    background-image:var(--pencil-circle-graphite); font-size:1.1rem; }
+  body.book-page main.container.note-page .live-log-jump { padding:6px 16px; font-size:.95rem; background-color:var(--note-yellow);
+    background-image:var(--pencil-rect); }
+
+  /* 아래 고정 이전·다음 줄 — 노란 메모 띠 */
+  body.book-page .step-nav { border:0; border-radius:2px 2px 14px 2px; background:var(--note-yellow); color:var(--note-ink);
+    font-family:var(--hand); box-shadow:0 1px 1px rgba(0,0,0,.08), 10px 14px 18px -10px rgba(40,30,0,.55); }
+  /* 녹취 원문 옆 패널 — 줄 쳐진 종이 */
+  body.book-page main.container.note-page .transcript-panel { font-family:var(--read);
+    background:repeating-linear-gradient(180deg, transparent 0 31px, rgba(37,99,235,.1) 31px 32px), #fffcf5; }
+
+  @media (max-width:720px) {
+    body.book-page main.container.note-page { padding:30px 20px 40px 44px;
+      background:
+        linear-gradient(90deg, transparent 30px, rgba(220,38,38,.42) 30px, rgba(220,38,38,.42) 31.5px, transparent 31.5px),
+        #fffcf5; }
+    body.book-page main.container.note-page .page-head h1 { font-size:2.2rem; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    body.book-page main.container.note-page * { transition:none !important; }
+  }
+</style>

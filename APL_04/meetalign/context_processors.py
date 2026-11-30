@@ -21,3 +21,13 @@ def notification_count(request):
     if not request.user.is_authenticated:
         return {}
     return {"unread_notifications": notifications.unread_count(request.user)}
+
+
+# 화면 모양 — '목록으로 보기'를 고르면 쿠키에 남겨(서가 화면의 버튼 — _bookshelf.html), 모든 화면을 원래 모양으로 보낸다.
+VIEW_COOKIE = "meetalign_view"
+
+
+def library_view(request):
+    """plain_view: 도서관 모양(서가·펼친 책·배경 그림) 없이 원래 모양으로 보낼까. 서버가 처음부터 맞는 모양으로 보내야 한다 —
+    도서관 모양으로 보낸 뒤 스크립트가 바꾸면, 모든 요소의 색 전환 효과(base.html의 *)가 돌아 화면을 옮길 때마다 깜빡였다."""
+    return {"plain_view": request.COOKIES.get(VIEW_COOKIE) == "list"}

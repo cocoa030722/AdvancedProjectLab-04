@@ -203,7 +203,7 @@ class PrototypeFlowTests(TestCase):
     def test_host_sees_live_recording_as_the_primary_action_above_the_file_input(self):
         """처음 쓰는 사람이 설명 없이 찾을 수 있게, 강조 색 큰 버튼으로 업로드 칸보다 위에 둔다."""
         r = self.client.get(reverse("meeting_detail", args=[self.meeting.id]))
-        self.assertContains(r, 'id="live-start" class="btn lg"')
+        self.assertContains(r, 'id="live-start" class="btn lg rec-cta"')
         self.assertContains(r, 'formaction="%s"' % reverse("live_start", args=[self.meeting.id]))
         body = r.content.decode()
         self.assertLess(body.index('id="live-start"'), body.index('id="recording" type="file"'))
@@ -7915,3 +7915,180 @@ class LiveCaptionAndPauseChunkTests(TestCase):
         # 자막 칸은 애매한 점 대화창보다 위에 있다.
         self.assertLess(page.index('id="live-log"'), page.index('id="live-flags"'))
         self.assertNotIn("caption", self.client.get(self._url("live_state")).json())
+
+
+class BookshelfDesignTests(TestCase):
+    """목록 화면은 원형 책장(_bookshelf.html), 안쪽 화면은 펼친 책 모양이다. 책장은 서버가 그린 목록을 읽어 만들므로,
+    목록의 data-book-*가 맞게 나오는지 본다(스크립트가 없으면 그 목록이 그대로 보인다)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("host", password="pw12345!")
+        self.team = Team.objects.create(name='디자인 "팀" <A>', created_by=self.user)
+        self.team.members.add(self.user)
+        self.client.force_login(self.user)
+
+    def test_my_teams_page_is_a_bookshelf_with_the_title_in_the_middle(self):
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertIn('<body class="shelf-page"', page)
+        self.assertIn('data-bookshelf data-shelf-title="내 팀" data-shelf-sub="팀 1개"', page)
+        self.assertIn('data-book-url="%s"' % reverse("meeting_list", args=[self.team.id]), page)
+        self.assertIn('data-book-title="디자인 &quot;팀&quot; &lt;A&gt;"', page)  # 이름은 그대로 이스케이프된다
+        self.assertIn('<span class="page-title-text">내 팀</span>', page)
+        self.assertIn('var wrap = el("section", "shelf-wrap");', page)
+        self.assertIn(">회의 목록</a>", page)  # 스크립트가 없을 때 쓰는 원래 목록도 그대로 있다
+
+    def test_books_are_picked_by_their_shelf_slot_not_by_the_drawn_book(self):
+        """비스듬한 서가에서 뽑혀 나온 책이나 두꺼운 이웃 책이 뒤쪽 책을 가려 고를 수 없었다 — 브라우저의 3D 판정 대신 칸마다
+        화면에 비친 자리를 재서 마우스와 가로로 가장 가까운 칸을 고른다. 고르는 자리(.book-hit, 링크)는 키보드용이다."""
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertIn('var hit = el("a", "book-hit");', page)
+        self.assertIn('var book = el("span", "book");', page)
+        self.assertIn(".book, .book-hit { pointer-events:none; }", page)  # 3D 판정에 맡기지 않는다
+        self.assertIn("function pickAt(x, y) {", page)  # 화면에 비친 칸 자리로 고른다
+        self.assertIn("var box = hit.getBoundingClientRect();", page)
+        self.assertIn('shelf.addEventListener("click", function (e) {', page)
+
+    def test_the_heavy_effects_are_kept_to_a_few_places(self):
+        """렉 — 뒤를 흐리는 유리 효과는 위쪽 바와 명판에만, 서가 조각은 세 칸씩 묶고, 칸 자리는 재 두고 다시 쓴다."""
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertEqual(page.count("backdrop-filter:blur"), 3)  # 기본 위쪽 바 · 도서관 톤 위쪽 바 · 명판
+        self.assertIn("var PIECE_SLOTS = 3;", page)
+        self.assertIn("if (spotCache && (!tilting || now - spotMeasuredAt < SPOT_REFRESH_MS)) return spotCache;", page)
+        self.assertIn("leaned.forEach(function (i) { nodes[i].style.removeProperty(\"--lean\"); });", page)
+
+    def test_list_view_goes_back_to_the_original_look(self):
+        """'목록으로 보기'는 도서관 배경·UI 없이 원래 화면이다 — 모두 body.shelf-page에 걸려 있어 그것을 뗀다."""
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertIn('document.body.classList.toggle("shelf-page", shelfOn);', page)
+        self.assertIn("body:not(.book-page):not(.shelf-page) .library-scene { display:none; }", page)
+        self.assertIn(".shelf-wrap.list-mode .shelf-toolbar .btn { background:var(--surface);", page)
+
+    def test_list_view_choice_applies_to_every_screen_from_the_server(self):
+        """'목록으로 보기'를 고르면 회의 화면·실시간 회의 등 안쪽 화면도 원래 모양이다. 서버가 쿠키를 보고 처음부터 원래 모양으로
+        보낸다 — 도서관 모양으로 보낸 뒤 스크립트가 바꾸면 색 전환 효과가 돌아 화면을 옮길 때마다 깜빡였다."""
+        meeting = Meeting.objects.create(team=self.team, title="회의", host=self.user)
+        self.assertIn('<body class="book-page"', self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode())
+        self.client.cookies["meetalign_view"] = "list"
+        for url in (reverse("meeting_detail", args=[meeting.id]), reverse("notification_list"), reverse("index"),
+                    reverse("meeting_list", args=[self.team.id])):
+            page = self.client.get(url).content.decode()
+            self.assertIn('<body class=""', page, url)
+            self.assertNotIn('<img class="library-scene"', page, url)  # 배경 그림도 받지 않는다
+        listing = self.client.get(reverse("index")).content.decode()
+        self.assertIn('<div class="shelf-toolbar-slot" style="height:40px" aria-hidden="true"></div>', listing)  # 버튼 자리
+        self.assertIn('document.cookie = "meetalign_view=" + (shelfOn ? "shelf" : "list")', listing)
+        self.client.cookies["meetalign_view"] = "shelf"
+        self.assertIn('<body class="shelf-page"', self.client.get(reverse("index")).content.decode())
+
+    def test_meeting_page_is_an_open_book_spread_with_library_props(self):
+        """도서관 모양의 회의 화면은 펼친 책 두 쪽 — 왼쪽 목차, 오른쪽 본문, 가장자리 인덱스 탭. 부품은 도서관 소품(도서 카드·
+        도장·책갈피 리본·신청서·메모지). 목록으로 보기에서는 목차·탭을 그리지 않는다.
+        부품은 붙여 놓은 포스트잇, 글씨는 필기체, 버튼은 연필로 그린 동그라미·네모다 — 필기체 글꼴은 도서관 모양에서만 받는다."""
+        meeting = Meeting.objects.create(team=self.team, title="기획 회의", host=self.user)
+        Recording.objects.create(meeting=meeting, file=SimpleUploadedFile("회의녹음.wav", b"x"), status=Recording.STATUS_DONE)
+        page = self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode()
+        self.assertIn('<main class="container spread-page">', page)
+        self.assertIn('<aside class="spread-toc" aria-label="이 회의 목차">', page)
+        # 왼쪽 쪽은 다른 기능으로 가는 목차, 오른쪽 쪽은 회의 관리(파일·업로드·설정·삭제). 두 쪽은 같은 틀(머리글·쪽 번호).
+        self.assertIn('<div class="running-head"><span>목차</span><span>디자인 &quot;팀&quot; &lt;A&gt;</span></div>', page)
+        self.assertIn('<div class="running-head"><span>회의 관리</span><span>기획 회의</span></div>', page)
+        self.assertIn('<a class="card-link" href="%s">' % reverse("chat", args=[meeting.id]), page)
+        self.assertIn('<a class="card-link" href="%s">' % reverse("inbox", args=[meeting.id]), page)
+        self.assertIn('<div class="page-number">— 1 —</div>', page)
+        self.assertIn('<div class="page-number">— 2 —</div>', page)
+        self.assertIn('<h2 class="section-title" id="settings">회의 설정</h2>', page)
+        self.assertIn("grid-template-columns:1fr 1fr;", page)  # 두 쪽은 같은 폭
+        self.assertIn(".spread-body .explore-section { display:none; }", page)
+        self.assertIn('<nav class="book-tabs" aria-label="장 바로 가기">', page)
+        self.assertIn('<h2 class="section-title" id="files">', page)
+        self.assertIn('<ul class="plain catalog"', page)
+        self.assertIn('class="request-slip"', page)
+        self.assertIn('content:"회의 자료 신청서"', page)
+        self.assertIn('content:"제" counter(chapter) "장"', page)
+        self.assertIn('<div class="toc-id">', page)  # 회의 이름표 메모
+        self.assertIn("family=Gaegu", page)
+        self.assertIn("--pencil-circle-blue:url(", page)
+        self.assertIn("background-image:var(--pencil-circle-red)", page)
+        self.client.cookies["meetalign_view"] = "list"
+        plain = self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode()
+        self.assertNotIn('<aside class="spread-toc"', plain)
+        self.assertNotIn('<nav class="book-tabs"', plain)
+        self.assertNotIn('class="running-head"', plain)
+        self.assertNotIn('id="settings"', plain)
+        self.assertIn('<section class="explore-section">', plain)  # 원래 화면의 '이 회의 둘러보기'는 그대로
+        self.assertNotIn("family=Gaegu", plain)  # 원래 화면은 필기체 글꼴을 받지 않는다
+        self.assertIn('<body class=""', plain)  # 소품 모양은 body.book-page에만 걸려 원래 모양 그대로다
+
+    def test_meeting_end_moves_into_settings_in_library_view(self):
+        """도서관 모양에서는 회의 종료가 업로드 양식이 아니라 '회의 설정' 장의 메모에 있다. 원래 화면은 그대로 업로드 양식 안."""
+        meeting = Meeting.objects.create(team=self.team, title="기획 회의", host=self.user, record="[결정 사항] 배포")
+        url = reverse("meeting_detail", args=[meeting.id])
+        page = self.client.get(url).content.decode()
+        settings_at = page.index('id="settings"')
+        self.assertIn('<form method="post" class="end-slip">', page)
+        self.assertGreater(page.index('class="end-slip"'), settings_at)
+        self.assertEqual(page.count('value="end"'), 1)
+        self.client.post(url, {"action": "end"})
+        meeting.refresh_from_db()
+        self.assertTrue(meeting.ended)
+        self.assertNotIn('class="end-slip"', self.client.get(url).content.decode())  # 끝난 회의에는 없다
+        meeting.ended = False
+        meeting.save(update_fields=["ended"])
+        self.client.cookies["meetalign_view"] = "list"
+        plain = self.client.get(url).content.decode()
+        self.assertNotIn('class="end-slip"', plain)
+        self.assertEqual(plain.count('value="end"'), 1)
+
+    def test_meeting_sub_pages_use_the_post_it_notebook_in_library_view(self):
+        """회의 안 화면도 포스트잇·필기체·연필 도형 — 도서관 모양에서만, 원래 화면은 그대로."""
+        meeting = Meeting.objects.create(team=self.team, title="기획 회의", host=self.user, record="[결정 사항] 배포")
+        for name in ("summary", "chat", "inbox", "meeting_result"):
+            page = self.client.get(reverse(name, args=[meeting.id])).content.decode()
+            self.assertIn('<main class="container note-page">', page, name)
+            self.assertIn("family=Gaegu", page, name)
+            self.assertIn("--pencil-rect:url(", page, name)
+        self.client.cookies["meetalign_view"] = "list"
+        plain = self.client.get(reverse("summary", args=[meeting.id])).content.decode()
+        self.assertNotIn("family=Gaegu", plain)
+        self.assertIn('<body class=""', plain)
+
+    def test_notifications_page_has_a_back_link(self):
+        page = self.client.get(reverse("notification_list")).content.decode()
+        self.assertIn('<a href="%s" class="crumb-link" id="notifications-back">뒤로 가기</a>' % reverse("index"), page)
+        self.assertIn("history.back();", page)  # 알림을 열기 전 화면으로
+
+    def test_meeting_books_carry_their_marks(self):
+        ended = Meeting.objects.create(team=self.team, title="끝난 회의", host=self.user, ended=True)
+        due = Meeting.objects.create(team=self.team, title="마감 회의", host=self.user,
+                                     deadline=timezone.localdate() + timedelta(days=1))
+        page = self.client.get(reverse("meeting_list", args=[self.team.id])).content.decode()
+        self.assertIn('<body class="shelf-page"', page)
+        self.assertIn('data-shelf-sub="회의 2개"', page)
+        self.assertRegex(page, r'data-book-key="meeting-%d"\s+data-book-badges="종료\|"\s+data-book-flag="" data-book-faded="1"'
+                         % ended.id)
+        self.assertRegex(page, r'data-book-key="meeting-%d"\s+data-book-badges="D-1 마감\|"\s+data-book-flag="due"' % due.id)
+        self.assertNotIn("{#", page)
+
+    def test_logged_in_pages_sit_in_the_gothic_library_scene(self):
+        """도서관 풍경은 정적 SVG 하나다(생성 스크립트: design/gen_library_scene.py). 로그인한 화면에만 깐다."""
+        import xml.dom.minidom
+        path = os.path.join(os.path.dirname(__file__), "static", "meetalign", "library-scene.svg")
+        svg = xml.dom.minidom.parse(path).documentElement
+        self.assertEqual(svg.tagName, "svg")
+        # 움직이는 것은 넣지 않는다 — <img>로 넣은 SVG는 하나만 움직여도 그림 전체를 매 프레임 다시 그려 렉이 걸렸다.
+        self.assertNotIn("animation", open(path, encoding="utf-8").read())
+        self.assertIn('class="library-scene" src="/static/meetalign/library-scene.svg"',
+                      self.client.get(reverse("index")).content.decode())
+        self.client.logout()
+        self.assertNotIn('<img class="library-scene"', self.client.get(reverse("index")).content.decode())
+
+    def test_inner_pages_look_like_an_open_book_and_logged_out_pages_do_not(self):
+        meeting = Meeting.objects.create(team=self.team, title="회의", host=self.user)
+        page = self.client.get(reverse("meeting_detail", args=[meeting.id])).content.decode()
+        self.assertIn('<body class="book-page"', page)
+        self.assertIn("body.book-page main.container::before", page)  # 표지
+        self.assertNotIn("data-bookshelf", page)
+        self.client.logout()
+        landing = self.client.get(reverse("index")).content.decode()
+        self.assertIn('<body class="">', landing)
+        self.assertNotIn("shelf-wrap", landing)
