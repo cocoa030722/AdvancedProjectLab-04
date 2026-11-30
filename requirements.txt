@@ -1,2 +1,3 @@
 Django==6.1.2
 python-dotenv
+av<19  # 실시간 녹음 조각 합치기·긴 녹음 나눔에 필요. 19에서 제거된 인자를 faster-whisper가 아직 사용(README 참고)

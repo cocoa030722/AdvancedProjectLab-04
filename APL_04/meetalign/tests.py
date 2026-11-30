@@ -4443,6 +4443,16 @@ class DecisionConfirmTests(TestCase):
                     if "{#" in line:
                         self.assertIn("#}", line[line.index("{#"):], "%s:%d" % (name, number))
 
+    def test_no_merge_conflict_marker_is_left_in_a_template(self):
+        """충돌을 해결하지 않고 커밋하면 마커가 <script>에 섞여 그 화면의 자바스크립트가 통째로 죽는다."""
+        template_dir = os.path.join(os.path.dirname(__file__), "templates", "meetalign")
+        for name in sorted(os.listdir(template_dir)):
+            with open(os.path.join(template_dir, name), encoding="utf-8") as f:
+                for number, line in enumerate(f, 1):
+                    for marker in ("<<<<<<< ", "=======", ">>>>>>> "):
+                        self.assertFalse(line.startswith(marker),
+                                         "%s:%d %s" % (name, number, marker))
+
     def _step_html(self, decision):
         html = self.client.get(self.url).content.decode()
         start = html.index('data-decision-id="%d"' % decision.id)
