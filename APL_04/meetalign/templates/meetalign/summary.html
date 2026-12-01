@@ -9,9 +9,69 @@
 </div>
 <div class="card elevated">
   <div class="item-icon" style="margin-bottom:16px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></div>
-  {% if meeting.record %}
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  {% if editing %}
+    <form method="post" action="{% url 'summary' meeting.id %}" id="record-form">{% csrf_token %}
+      <input type="hidden" name="version" value="{{ record_version }}">
+      <label for="record-text">회의록 고치기</label>
+      <p class="muted" style="margin:2px 0 10px">고친 내용은 팀원이 보는 회의록, 다운로드, LLM과의 대화에 쓰입니다. 다음에 결정을 추출할 때도 참고합니다. 녹취 원문과 이미 추출한 결정은 바뀌지 않습니다.{% if decided_lines %}{% endif %}</p>
+      {# 여는 태그 바로 뒤의 줄바꿈 하나는 브라우저가 버린다 — 글의 첫 줄바꿈이 사라지지 않게 둔다. #}
+      <textarea id="record-text" name="record" required style="min-height:60vh;line-height:1.7">
+{{ record_text }}</textarea>
+      {% if decided_rows %}
+      <fieldset class="decided-edit">
+        <legend>[결정 확인 사항]</legend>
+        <p class="muted" style="margin:0 0 4px">결정된 내용을 고치면 공개된 결정도 함께 바뀌고, 팀원에게 수정 알림이 갑니다. 애매한 요소를 비우면 자동으로 채워집니다.</p>
+        {% for row in decided_rows %}
+        <div class="decided-edit-row">
+          <div><label for="element-{{ row.id }}">애매한 요소</label><input type="text" id="element-{{ row.id }}" name="element_{{ row.id }}" value="{{ row.element }}"></div>
+          <span class="decided-edit-arrow" aria-hidden="true">→</span>
+          <div><label for="decided-{{ row.id }}">결정된 내용</label><input type="text" id="decided-{{ row.id }}" name="decided_{{ row.id }}" value="{{ row.decided }}" required></div>
+        </div>
+        {% endfor %}
+      </fieldset>
+      <style>
+        .decided-edit { margin:20px 0 0; padding:14px 16px 16px; border:1.5px solid var(--line); border-radius:var(--radius-sm); min-width:0; }
+        .decided-edit legend { padding:0 6px; font-weight:800; }
+        .decided-edit-row { display:grid; grid-template-columns:minmax(0, 2fr) auto minmax(0, 3fr); gap:4px 12px; align-items:end; padding:12px 0; }
+        .decided-edit-row + .decided-edit-row { border-top:1px dashed var(--line); }
+        .decided-edit-row label { display:block; margin:0 0 4px; font-size:.84rem; }
+        .decided-edit-row input { margin:0; }
+        .decided-edit-arrow { padding-bottom:10px; font-weight:800; }
+        @media (max-width:640px) { .decided-edit-row { grid-template-columns:minmax(0, 1fr); } .decided-edit-arrow { display:none; } }
+      </style>
+      {% endif %}
+      <div class="row" style="margin-top:12px">
+        <button name="action" value="save_record">저장</button>
+        <a class="btn secondary" href="{% url 'summary' meeting.id %}">취소</a>
+      </div>
+    </form>
+    <script>
+    (function () {
+      // 저장하지 않고 화면을 떠나면 한 번 묻는다.
+      var form = document.getElementById("record-form");
+      function written() { return new URLSearchParams(new FormData(form)).toString(); }
+      var first = {% if error %}null{% else %}written(){% endif %}, saving = false;  // 저장이 거절됐으면 쓰던 글이 아직 저장되지 않았다
+      form.addEventListener("submit", function () { saving = true; });
+      window.addEventListener("beforeunload", function (e) {
+        if (!saving && written() !== first) { e.preventDefault(); e.returnValue = ""; }
+      });
+    })();
+    </script>
+  {% elif meeting.record %}
+    {% if meeting.record_edited_at %}<p class="muted" style="margin:0 0 8px">{{ meeting.record_edited_at|date:"Y.m.d H:i" }} 수정됨</p>{% endif %}
     <div class="record">{{ meeting.record }}</div>
-    <div class="row" style="margin-top:12px"><a class="btn secondary" href="{% url 'record_file' meeting.id %}">회의록 다운로드</a></div>
+    {% if decided_lines %}
+    {# 공개된 결정에서 만든다(decision_compiler.decided_entries) — 회의록 글을 다시 만들거나 고쳐도 그대로 있다. #}
+    <section class="record decided-record" aria-labelledby="decided-heading" style="margin-top:16px;white-space:normal">
+      <b id="decided-heading">[결정 확인 사항]</b>
+      <ul style="margin:4px 0 0;padding-left:1.2em">{% for line in decided_lines %}<li>{{ line }}</li>{% endfor %}</ul>
+    </section>
+    {% endif %}
+    <div class="row" style="margin-top:12px">
+      {% if can_edit %}<a class="btn" href="{% url 'summary' meeting.id %}?edit=1">회의록 고치기</a>{% endif %}
+      <a class="btn secondary" href="{% url 'record_file' meeting.id %}">회의록 다운로드</a>
+    </div>
   {% else %}
     <div class="empty">아직 생성된 회의록이 없습니다.</div>
   {% endif %}

@@ -1,8 +1,10 @@
 import logging
 import threading
+import time
 
 from django.conf import settings
 from django.db import close_old_connections
+from django.utils import timezone
 
 from . import services
 from .models import Meeting, Recording
@@ -39,11 +41,15 @@ def _transcript_sections(recordings):
             + ["[%s]\n%s" % (r.filename, r.transcript) for r in audio])
 
 
+# 고친 회의록에 바뀐 파일의 내용을 합치지 못했을 때 회의록 끝에 붙이는 말. 조용히 넘기면 새 파일의 내용이 빠진 줄 모른다.
+RECORD_NOT_MERGED = "[알림]\n- 회의 파일이 바뀌었지만 이 회의록에 반영하지 못했습니다. 녹취 원문을 확인해 주세요."
+
+
 def refresh_meeting(meeting):
     recordings = list(meeting.recordings.all())
     full_transcript = "\n\n".join(_transcript_sections(recordings))
+    _update_record(meeting, meeting.transcript, full_transcript)
     meeting.transcript = full_transcript
-    meeting.record = services.summarize(full_transcript) if full_transcript else ""
     # 등록만 되고 아직 제출하지 않은 녹음(실시간 세션 종료)은 처리 상태를 정할 때 세지 않는다.
     recordings = [r for r in recordings if r.status != Recording.STATUS_READY]
     if any(r.status == Recording.STATUS_PROCESSING for r in recordings):
@@ -55,7 +61,37 @@ def refresh_meeting(meeting):
     else:
         status = ""
     meeting.processing_status = status
-    meeting.save(update_fields=["transcript", "record", "processing_status"])
+    meeting.save(update_fields=["transcript", "processing_status"])
+
+
+def _update_record(meeting, before, after):
+    """녹취 원문이 before에서 after로 바뀐 것을 회의록에 반영한다.
+
+    진행자가 고치지 않은 회의록은 새로 만들고, 고친 회의록은 고친 내용을 지키면서 바뀐 내용을 합친다(회의록은 언제나 한
+    벌이다). 만드는 몇 분 사이에 진행자가 저장했으면 그 회의록으로 한 번 더 합치고, 그래도 어긋나면 진행자의 것을 남긴다.
+    남은 원문이 없으면(파일을 모두 지웠다) 고친 것도 함께 비운다 — 지운 파일의 내용이 회의록에 남지 않게.
+    """
+    row = Meeting.objects.filter(pk=meeting.pk)
+    if not after:
+        row.update(record="", record_edited_at=None)
+    else:
+        for _ in range(2):
+            meeting.refresh_from_db(fields=["record", "record_edited_at"])
+            if meeting.record_edited_at is None:
+                changes = {"record": services.summarize(after)}
+            else:
+                old = meeting.record.replace(RECORD_NOT_MERGED, "").rstrip()
+                if before == after and old == meeting.record.rstrip():
+                    break  # 원문이 그대로다 — 고친 회의록을 괜히 다시 쓰지 않는다
+                merged = services.merge_record(old, before, after)
+                changes = {"record": merged or old + "\n\n" + RECORD_NOT_MERGED, "record_edited_at": timezone.now()}
+            if row.filter(record=meeting.record, record_edited_at=meeting.record_edited_at).update(**changes):
+                break
+        else:
+            logger.warning("회의 %s: 회의록을 만드는 동안 진행자가 계속 고쳐 진행자의 회의록을 남깁니다", meeting.pk)
+            kept = Meeting.objects.get(pk=meeting.pk).record
+            row.filter(record=kept).update(record=kept.replace(RECORD_NOT_MERGED, "").rstrip() + "\n\n" + RECORD_NOT_MERGED)
+    meeting.refresh_from_db(fields=["record", "record_edited_at"])
 
 
 def process_recording(recording_id, refresh=True):
@@ -174,7 +210,43 @@ def start_refresh(meeting_id):
 # 결정이 없으니 추출 버튼이 다시 보인다 — 진행자가 다시 누르면 된다.
 # ---------------------------------------------------------------------------
 
-_decision_jobs = {}  # meeting_id → {"running": bool, "error": str}
+_decision_jobs = {}  # meeting_id → {"running": bool, "error": str, "step": str, "step_at": time.monotonic()}
+
+# 화면에 보이는 진행률. 단계를 '시작할 때' 이미 끝난 몫이다 — 시간으로 어림해 올리지 않는다(AI 응답 시간은 회의마다
+# 달라서, 어림하면 99%에 멈춰 있거나 거꾸로 간다). 대부분의 시간은 AI를 부르는 앞의 두 단계가 쓴다.
+# (단계 이름(decision_compiler.STEP_*), 화면의 몇 번째 줄인가, 진행률, 지금 하는 일)
+DECISION_STEP_TITLES = ("결정 찾기", "추천 문장 쓰기", "추천 문장 검증", "저장")
+_DECISION_STEPS = {
+    "extract": (1, 5, "녹취 원문에서 결정과 애매한 점을 찾는 중"),
+    "recommend": (2, 50, "확인이 필요한 결정의 추천 문장을 쓰는 중"),
+    "check": (3, 80, "추천 문장을 검증하는 중"),
+    "rewrite": (3, 85, "검증에 걸린 추천 문장을 다시 쓰는 중"),
+    "save": (4, 95, "결정을 저장하는 중"),
+}
+
+
+def _set_decision_step(meeting_id, step):
+    with _active_lock:
+        job = _decision_jobs.get(meeting_id)
+        if job and job.get("running"):
+            job.update(step=step, step_at=time.monotonic())
+
+
+def decision_compile_progress(meeting_id):
+    """추출 진행 상황. 추출 중이 아니면 {"running": False}."""
+    with _active_lock:
+        job = dict(_decision_jobs.get(meeting_id) or {})
+    if not job.get("running"):
+        return {"running": False}
+    number, percent, label = _DECISION_STEPS.get(job.get("step"), (1, 0, "추출을 준비하는 중"))
+    return {
+        "running": True, "percent": percent, "label": label, "step": number,
+        "elapsed": int(time.monotonic() - job["step_at"]) if "step_at" in job else 0,
+        "steps": [
+            {"title": title, "state": "done" if i < number else "now" if i == number else "wait"}
+            for i, title in enumerate(DECISION_STEP_TITLES, start=1)
+        ],
+    }
 
 
 def decision_compile_state(meeting_id):
@@ -199,7 +271,8 @@ def _run_decision_compile(meeting_id):
     from . import decision_compiler
     error = ""
     try:
-        decision_compiler.compile_meeting(Meeting.objects.get(pk=meeting_id))
+        decision_compiler.compile_meeting(
+            Meeting.objects.get(pk=meeting_id), on_step=lambda step: _set_decision_step(meeting_id, step))
     except decision_compiler.DecisionCompileError as exc:
         error = str(exc)
     except Meeting.DoesNotExist:

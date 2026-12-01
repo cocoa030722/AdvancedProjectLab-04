@@ -11,6 +11,7 @@
         <div class="item-text">
           <span class="title">{{ row.decision.what|default:"(안건 이름 없음)" }}</span>
           {% if row.decision.final_text %}<div {% if row.group == "clear" %}style="margin-top:4px"{% else %}class="meta"{% endif %}>{{ row.decision.final_text }}</div>{% endif %}
+          {% if row.decision.settled_from %}<div class="meta">앞서 결정한 내용이라 다시 묻지 않습니다 · {{ row.decision.settled_from }}</div>{% endif %}
           <div class="open-transcript-hint" style="margin-top:4px">눌러서 녹취 원문 보기 ›</div>
         </div>
       </div>
