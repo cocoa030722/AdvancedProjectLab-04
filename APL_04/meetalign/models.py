@@ -38,6 +38,12 @@ class Meeting(models.Model):
     host = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="hosted_meetings")
     # 회의록(전사+요약). 지금은 저장 자리만 있고, 채우는 건 STT/LLM 작업에서 한다.
     record = models.TextField(blank=True)
+    # 진행자가 고친 뒤 회의록이 마지막으로 바뀐 때(views.summary). 비어 있으면 AI가 만든 그대로다. 고친 뒤에 파일이 늘거나
+    # 줄면 새로 만들어 덮지 않고, 고친 회의록에 바뀐 내용을 합친다(tasks._update_record).
+    record_edited_at = models.DateTimeField(null=True, blank=True)
+    # 공개를 취소한 때의 결정 내용 — [{"topic", "element", "decided", "evidence"}]. 결정을 지우고 다시 추출할 때 이미 정한
+    # 것을 다시 묻지 않게 넘긴다(decision_compiler.compile_specs). 공개 중인 결정은 여기가 아니라 Decision이 기준이다.
+    decided_prior = models.JSONField(default=list, blank=True, db_default=[])
     transcript = models.TextField(blank=True)
     processing_status = models.CharField(max_length=20, blank=True, default="")
     # 이 회의에 참석한 팀원. 결정 공개·수정 알림을 받는 범위다(meetalign.notifications).
@@ -209,6 +215,12 @@ class Decision(models.Model):
     # 문장, '다음 회의로 넘김'은 undecided_sentence()가 만든 문장이 들어온다. 문장이 비어 있는
     # 항목은 공개할 수 없다(publish_blockers가 막는다).
     final_text = models.TextField(blank=True, default="")
+    # 명확하다고 본 항목에 AI가 처음 쓴 문장. 진행자가 고쳤는지 알아본다(decision_compiler.decided_element).
+    original_text = models.TextField(blank=True, default="", db_default="")
+    # 진행자가 [결정 확인 사항]에서 고쳐 적은 애매한 요소. 비어 있으면 자동으로 만든다(decision_compiler.decided_element).
+    element_text = models.TextField(blank=True, default="", db_default="")
+    # 앞선 추출에서 이미 결정한 애매한 점이면 그 애매한 점. 다시 묻지 않고 그때 결정한 문장으로 시작한다.
+    settled_from = models.TextField(blank=True, default="", db_default="")
     # AI가 쓴 후보 중 모호어·지시어가 남아 선택지에서는 빠졌지만("_parse_candidates"),
     # 그 부분만 빈칸 표시로 바꾸면 '직접 쓰기'의 출발점으로 쓸 만한 문장. 담당자·기한처럼
     # AI가 이미 정한 부분은 살리고 못 정한 부분만 채우면 되게 한다. 없으면 빈 문자열.

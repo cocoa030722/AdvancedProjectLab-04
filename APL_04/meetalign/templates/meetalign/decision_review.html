@@ -1,6 +1,6 @@
 {% extends "meetalign/base.html" %}
 {% block container_class %} note-page{% endblock %}
-{% block head %}{% include "meetalign/_note_styles.html" %}{% if compiling %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+{% block head %}{% include "meetalign/_note_styles.html" %}{% if compiling %}<noscript><meta http-equiv="refresh" content="4"></noscript>{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -18,13 +18,96 @@
   </div>
   <h2 class="section-title">결정 사항 추출</h2>
   <p class="muted" style="margin:-4px 0 14px">
-    녹취 원문에서 결정을 찾아 그대로 공개될 확정 문장으로 옮기고, 다르게 이해될 수 있는
+    녹취 원문과 요약된 회의록에서 결정을 찾아 그대로 공개될 확정 문장으로 옮기고, 다르게 이해될 수 있는
     항목에는 AI가 가장 추천하는 문장 하나를 붙여 진행자가 고르게 합니다.
   </p>
   {% if compiling %}
-  {# 추출은 백그라운드에서 돈다(tasks.start_decision_compile). 이 화면이 4초마다 새로 고쳐 끝나면 결과가 보인다. #}
-  <div class="notice" data-compiling><span class="spinner"></span> &nbsp;결정 사항을 추출하는 중입니다. 회의 길이에 따라 1~3분 걸릴 수 있습니다. 이 화면은 자동으로 갱신됩니다.</div>
+  {% comment %}
+    추출은 백그라운드에서 돈다(tasks.start_decision_compile). 화면은 진행 상황만 물어 고치고(decision_compile_progress), 끝나면
+    한 번 새로 고쳐 결과를 보인다. 스크립트가 꺼져 있으면 4초마다 통째로 새로 고친다(head의 noscript).
+    진행률은 실제로 끝난 단계만큼이다 — 한 단계가 도는 동안에는 그대로이고, 멈춘 것이 아님은 지난 시간으로 보인다.
+  {% endcomment %}
+  <div class="notice compile-progress" data-compiling data-progress-url="{% url 'decision_compile_progress' meeting.id %}">
+    <div class="progress-row">
+      <span><span class="spinner" aria-hidden="true"></span> <span id="compile-label" role="status">{{ compile_progress.label }}</span></span>
+      <span id="compile-percent">{{ compile_progress.percent }}%</span>
+    </div>
+    <div class="progress-track" id="compile-track" role="progressbar" aria-label="결정 추출 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ compile_progress.percent }}">
+      <div class="progress-fill" id="compile-fill" style="width:{{ compile_progress.percent }}%"></div>
+    </div>
+    <ol class="compile-steps" id="compile-steps">
+      {% for step in compile_progress.steps %}<li class="{{ step.state }}"{% if step.state == "now" %} aria-current="step"{% endif %}>{{ step.title }}</li>{% endfor %}
+    </ol>
+    <p class="muted" style="margin:10px 0 0"><span id="compile-elapsed">이 단계 {{ compile_progress.elapsed }}초째</span> · 회의 길이에 따라 1~3분 걸릴 수 있습니다. 끝나면 결과가 바로 보입니다.</p>
+  </div>
+  <style>
+    .notice.compile-progress { display:block; }
+    .compile-progress .progress-row { font-size:.95rem; }
+    .compile-progress #compile-percent { font-weight:800; font-variant-numeric:tabular-nums; color:var(--ink); }
+    .compile-steps { list-style:none; margin:16px 0 0; padding:0; display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; }
+    .compile-steps li { display:flex; align-items:center; gap:6px; font-size:.88rem; color:var(--ink-soft); }
+    .compile-steps li::before { content:"○"; flex:none; font-weight:800; }
+    .compile-steps li.now { color:var(--ink); font-weight:800; }
+    .compile-steps li.now::before { content:"●"; color:var(--brand); }
+    .compile-steps li.done::before { content:"✓"; color:var(--brand); }
+    @media (max-width:560px) { .compile-steps { grid-template-columns:1fr; } }
+  </style>
+  <script>
+  (function () {
+    var box = document.querySelector("[data-progress-url]");
+    if (!box || !window.fetch) { setTimeout(reload, 4000); return; }
+    var label = document.getElementById("compile-label"), percent = document.getElementById("compile-percent");
+    var fill = document.getElementById("compile-fill"), track = document.getElementById("compile-track");
+    var elapsed = document.getElementById("compile-elapsed"), steps = document.getElementById("compile-steps").children;
+
+    // 주소로 다시 연다 — 새로 고침(reload)은 앞의 폼 전송을 되풀이할 수 있다.
+    function reload() { window.location.replace(window.location.pathname); }
+    function setPercent(value) {
+      percent.textContent = value + "%";
+      fill.style.width = value + "%";
+      track.setAttribute("aria-valuenow", value);
+    }
+    function paint(state) {
+      // 같은 글을 다시 넣지 않는다 — 화면 낭독기가 1.5초마다 되풀이해 읽는다.
+      if (label.textContent !== state.label) label.textContent = state.label;
+      setPercent(state.percent);
+      elapsed.textContent = "이 단계 " + state.elapsed + "초째";
+      state.steps.forEach(function (step, i) {
+        steps[i].className = step.state;
+        if (step.state === "now") steps[i].setAttribute("aria-current", "step");
+        else steps[i].removeAttribute("aria-current");
+      });
+    }
+    function poll() {
+      fetch(box.dataset.progressUrl, { credentials: "same-origin", cache: "no-store" }).then(function (r) {
+        // 로그인이 풀렸거나 볼 수 없게 됐으면 화면을 다시 열어 알맞은 화면으로 보낸다.
+        if (r.redirected || (r.status >= 400 && r.status < 500)) { reload(); return; }
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json().then(function (state) {
+          if (!state.running) {
+            // 성공이면 결과가, 실패면 사유가 다시 연 화면에 보인다. 어느 쪽인지 여기서는 몰라 100%로 채우지 않는다.
+            reload();
+            return;
+          }
+          paint(state);
+          setTimeout(poll, 1500);
+        });
+      }).catch(function () { setTimeout(poll, 3000); });  // 잠깐 끊긴 것은 다음에 다시 묻는다
+    }
+    setTimeout(poll, 1000);
+  })();
+  </script>
   {% else %}
+  {% if decided_prior %}
+  <div class="notice decided-prior" style="display:block">
+    <p style="margin:0 0 6px"><b>앞서 결정한 {{ decided_prior|length }}개를 반영해 추출합니다.</b> 같은 내용은 다시 묻지 않습니다.</p>
+    <ul style="margin:0 0 10px;padding-left:1.2em">{% for line in decided_prior %}<li>{{ line }}</li>{% endfor %}</ul>
+    <form method="post" style="margin:0">{% csrf_token %}
+      <button name="action" value="forget_decided" class="btn sm secondary"
+        onclick="return confirm('앞서 결정한 내용을 반영하지 않고 처음부터 추출할까요? 되돌릴 수 없습니다.');">반영하지 않기</button>
+    </form>
+  </div>
+  {% endif %}
   <form method="post">{% csrf_token %}
     <button name="action" value="compile">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h12M13 6l6 6-6 6"/></svg>
@@ -46,7 +129,7 @@
     {% if editable %}
     <form method="post">{% csrf_token %}
       <button name="action" value="reset" class="btn sm ghost" style="color:var(--danger)"
-        onclick="return confirm('추출 결과를 모두 지우고 처음부터 다시 할까요?');">결정 지우고 다시 추출</button>
+        onclick="return confirm('추출 결과를 모두 지우고 다시 추출할까요?{% if decided_prior %} 앞서 공개했던 결정은 다시 추출할 때 반영됩니다.{% endif %}');">결정 지우고 다시 추출</button>
     </form>
     {% elif can_unpublish %}
     <form method="post">{% csrf_token %}

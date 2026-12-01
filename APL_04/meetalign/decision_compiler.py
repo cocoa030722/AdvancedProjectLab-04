@@ -123,6 +123,18 @@ FAKE_DECISIONS = [
 ]
 
 
+# 추출이 지나가는 단계. compile_meeting의 on_step이 단계를 시작할 때마다 이 이름으로 불린다(화면 진행률 — tasks).
+STEP_EXTRACT = "extract"
+STEP_RECOMMEND = "recommend"
+STEP_CHECK = "check"
+STEP_REWRITE = "rewrite"
+STEP_SAVE = "save"
+
+
+def _no_step(step):
+    """진행 상황을 볼 곳이 없을 때의 on_step."""
+
+
 class DecisionCompileError(Exception):
     """LLM 응답을 재시도까지 하고도 결정으로 못 읽었을 때, 또는 저장 중에 같은 회의를 두 번
     추출한 것이 드러났을 때. 진행자 화면에 사유를 그대로 띄운다."""
@@ -315,6 +327,11 @@ def collect_meeting_info(meeting):
         ],
         # 실시간 세션에서 진행자가 '처리됨'으로 체크한 애매한 점. 같은 애매함으로 다시 묻지 않게 한다.
         "resolved": live.resolved_flag_texts(meeting),
+        # 요약을 못 만든 회의는 record가 녹취 원문 그대로다 — 같은 글을 두 번 보내지 않는다.
+        "record": meeting.record if meeting.record.strip() != meeting.transcript.strip() else "",
+        "record_edited": meeting.record_edited_at is not None,
+        # 앞선 추출에서 공개까지 한 결정(공개를 취소하고 다시 추출하는 회의).
+        "decided": [entry for entry in meeting.decided_prior if entry.get("decided")],
     }
 
 
@@ -344,6 +361,18 @@ def _meeting_info_block(meeting_info):
         lines.append("- 회의 중 진행자가 이미 확인하고 처리한 애매한 점(안건과 원문 구절이 모두 일치할 때만 다시 묻지 마라. "
                      "같은 안건의 다른 애매함이나 같은 표현을 쓴 다른 안건은 따로 판단하라):")
         lines.extend("  · %s" % row for row in meeting_info["resolved"])
+    if meeting_info.get("record"):
+        lines.append(
+            "\n[요약된 회의록] %s 근거(evidence)와 인용은 회의록이 아니라 반드시 전사본에서 옮겨라." % (
+                "진행자가 직접 고친 회의록이다. 전사본과 다른 값은 진행자가 바로잡은 것으로 보고 회의록을 따르라."
+                if meeting_info.get("record_edited") else
+                "AI가 전사본을 요약한 것이라 틀릴 수 있다. 안건을 빠뜨리지 않았는지 대조하는 데 쓰고, 전사본과 다르면 "
+                "전사본을 따르라."))
+        lines.append(meeting_info["record"])
+    if meeting_info.get("decided"):
+        lines.append("\n[앞서 결정한 것] 진행자가 이미 확정해 공개했던 결정이다. 다시 묻지 마라. 다른 문장도 이것과 모순되면 안 된다:")
+        lines.extend("  %d) 안건: %s / %s" % (number, entry.get("topic", ""), decided_line(entry))
+                     for number, entry in enumerate(meeting_info["decided"], start=1))
     return "\n" + "\n".join(lines) + "\n"
 
 
@@ -408,6 +437,9 @@ def _compile_prompt(source, meeting_info=None):
         "문장 안에 들어간 실행 문장으로 쓴다. \"~라는 뜻\", \"A일 수도 B일 수도\" 같은 해설체로 쓰지 마라. 어느 "
         "쪽이 맞는지 해설하지 마라 — 확정하는 것은 회의 진행자다.\n"
         "결론을 다음으로 미루기로 한 안건(\"내일 다시 얘기\", \"일단 보류\" 등)은 ambiguous: true로 둔다.\n"
+        "[앞서 결정한 것]이 있으면 그 안건도 빠뜨리지 말고 항목으로 넣되, decided에 그 번호를 적고 ambiguous: false로 둔 뒤 final에 "
+        "결정된 문장을 그대로 쓴다. 전사본에 그 결정을 뒤집거나 바꾸는 다른 말이 있을 때만 ambiguous: true로 두고, "
+        "evidence에는 그 다른 말을 쓴다. [앞서 결정한 것]에 없는 항목에는 decided를 넣지 마라.\n"
         "evidence 규칙: 항목마다 그 결정이 나온 전사본 원문 구절을 토씨 하나 틀리지 않고 그대로 복사해서 써라(짧게 "
         "한 구절). 확정 문장의 근거가 아니라 회의 원문에서 이 안건이 나온 자리다.\n\n"
         "반드시 아래 JSON 배열 형식으로만 답하라. 설명이나 코드블록 표시 없이 JSON만 출력하라:\n"
@@ -441,7 +473,7 @@ def _generate_parsed(prompt, parser, what_failed):
     )
 
 
-def compile_specs(source, meeting=None):
+def compile_specs(source, meeting=None, on_step=_no_step):
     """녹취 원문 → [응답 항목, ...]. LLM을 설정하지 않은 시연 환경에서는 가짜 응답을 돌려준다.
 
     meeting을 주면 회의 정보(날짜·참석자·마감일·이월 안건)를 프롬프트에 함께 보내고, AI가 채운
@@ -452,17 +484,21 @@ def compile_specs(source, meeting=None):
         return parse_items(json.dumps(FAKE_DECISIONS))
     if not source.strip():
         raise DecisionCompileError("결정을 추출할 녹취 원문이 없습니다.")
+    on_step(STEP_EXTRACT)
     items = _generate_parsed(
         _compile_prompt(source, meeting_info),
         lambda raw: parse_items(raw, source_text=source, meeting_info=meeting_info), "결정",
     )
+    items = apply_decided(items, (meeting_info or {}).get("decided"))
     # 확인이 필요한 항목의 추천 문장은 별도 호출로 쓰고(decision_recommend), 진행자에게 내보내기 전에
     # 되짚는다(검증 → 1회 재생성 → 폐기). 가짜 응답 경로에는 붙이지 않는다 — LLM이 없어 쓸 수 없고,
     # 가짜 모드는 화면 시연용이라 FAKE_DECISIONS에 추천 문장이 이미 들어 있다.
     # import를 함수 안에서 하는 이유: 두 모듈이 이 모듈을 쓰므로 위에서 부르면 순환 import다.
     from . import decision_recommend, decision_refine
+    on_step(STEP_RECOMMEND)
     items = decision_recommend.recommend_candidates(items, source, meeting_info)
-    return decision_refine.refine_candidates(items, source, meeting_info)
+    on_step(STEP_CHECK)
+    return decision_refine.refine_candidates(items, source, meeting_info, on_step)
 
 
 # ---------------------------------------------------------------------------
@@ -557,7 +593,7 @@ def _info_text(meeting_info):
     parts = []
     # 처리한 애매한 점은 값의 출처가 아니다 — 그 안의 표현을 '회의정보에서 가져왔다'로 인정하지 않는다.
     for key, value in meeting_info.items():
-        if key == "resolved":
+        if key in ("resolved", "record", "record_edited", "decided"):
             continue
         parts.extend(value if isinstance(value, (list, tuple)) else [value])
     return " / ".join(str(part) for part in parts if part)
@@ -630,8 +666,91 @@ def parse_items(raw, source_text=None, meeting_info=None):
             "evidence": evidence,
             "candidates": candidates,
             "draft_hint": draft_hint,
+            "decided": row.get("decided"),
         })
     return _dedupe_items(items)
+
+
+def apply_decided(items, decided):
+    """앞선 추출에서 이미 결정한 것(Meeting.decided_prior)을 응답 항목에 맞춰 넣는다. items를 고쳐서 돌려준다.
+
+    AI가 번호(decided)로 가리켰거나 안건 이름이 같은 항목을 그 결정으로 본다. 그 항목은 AI가 쓴 문장 대신 진행자가 확정한
+    문장을 토씨 그대로 쓰고 다시 묻지 않는다(settled). 다만 AI가 모호하다고 했고 근거도 그때와 다르면, 결정을 뒤집는 다른
+    말이 나온 것이라 다시 묻는다. AI가 빠뜨린 결정은 항목으로 채워 넣는다.
+    """
+    added = []
+    for number, entry in enumerate(decided or (), start=1):
+        free = [item for item in items if not item.get("settled")]
+        item = (next((i for i in free if str(i.get("decided")) == str(number)), None)
+                or next((i for i in free if not i.get("decided")
+                         and decision_checks.squash(i["topic"]) == decision_checks.squash(entry.get("topic", ""))), None))
+        if item is None:
+            item = {"topic": entry.get("topic", "")[:MAX_TOPIC_LENGTH], "evidence": entry.get("evidence", "")}
+            added.append(item)
+        elif item["ambiguous"]:
+            before = decision_checks.squash_transcript(entry.get("evidence", ""))
+            now = decision_checks.squash_transcript(item["evidence"])
+            if now and not (before and (now in before or before in now)):
+                continue
+        item.update(ambiguous=False, impact="", why="", fills=[], final=entry["decided"], unverified_final="",
+                    candidates=[], draft_hint="", settled=entry.get("element", "") or entry.get("topic", ""))
+        item["evidence"] = item["evidence"] or entry.get("evidence", "")
+    return items + added
+
+
+# ---------------------------------------------------------------------------
+# 회의록 아래의 [결정 확인 사항] — 애매했던 것을 무엇으로 결정했나
+#
+# 회의록 글(Meeting.record)에 끼워 넣지 않고 공개된 결정에서 그때그때 만든다. 회의록을 다시 만들거나 고쳐도 사라지지 않고,
+# 공개를 취소하거나 확정 문장을 고치면 바로 맞춰진다.
+# ---------------------------------------------------------------------------
+
+DECIDED_HEADING = "[결정 확인 사항]"
+
+
+def decided_element(decision):
+    """무엇이 애매했나 — "안건('원문 표현')". 애매하지 않았고 진행자가 고치지도 않은 결정이면 빈 문자열."""
+    if decision.element_text or decision.settled_from:
+        return decision.element_text or decision.settled_from
+    if decision.divergence_reason or decision.warnings:
+        for reason in [decision.divergence_reason, *decision.warnings]:
+            match = re.search(r"['‘\"“]([^'’\"”]{1,60})['’\"”]", reason or "")
+            if match:
+                return "%s('%s')" % (decision.what, match.group(1))
+        # 따온 표현이 없으면 이유를 그대로 붙인다 — 안건 이름만으로는 무엇이 애매했는지 알 수 없다.
+        return "%s(%s)" % (decision.what, (decision.divergence_reason or decision.warnings[0]).rstrip(". "))
+    if decision.original_text and decision.original_text != decision.final_text:
+        return "%s('%s')" % (decision.what, decision.original_text.rstrip(". "))
+    return ""
+
+
+def decided_entries(meeting):
+    """공개된 결정 가운데 애매했던 것과 진행자가 고친 것. '다음 회의로 넘김'은 결정한 것이 아니라서 넣지 않는다."""
+    entries = []
+    for decision in meeting.decisions.filter(status=Decision.STATUS_PUBLISHED):
+        element = decided_element(decision)
+        if element and decision.final_text:
+            entries.append({"id": decision.pk, "topic": decision.what, "element": element, "decided": decision.final_text,
+                            "evidence": decision.evidence})
+    return entries
+
+
+def decided_line(entry):
+    """"(애매한 요소) → '(결정된 내용)'으로 결정됨" 한 줄."""
+    decided = " ".join(entry["decided"].split()).rstrip(". ")
+    last = decided[-1:] or " "
+    code = ord(last) - 0xAC00
+    # 받침이 있으면 '으로', 없거나 ㄹ이면 '로'.
+    particle = "으로" if 0 <= code < 11172 and code % 28 not in (0, 8) else "로"
+    return "%s → '%s'%s 결정됨" % (entry["element"], decided, particle)
+
+
+def record_with_decided(meeting):
+    """회의록 + [결정 확인 사항]. 내려받기와 LLM과의 대화가 쓴다. 결정이 없으면 회의록 그대로다."""
+    lines = ["- " + decided_line(entry) for entry in decided_entries(meeting)]
+    if not (meeting.record and lines):
+        return meeting.record
+    return "%s\n\n%s\n%s" % (meeting.record.rstrip(), DECIDED_HEADING, "\n".join(lines))
 
 
 def _dedupe_items(items):
@@ -660,7 +779,7 @@ def _dedupe_items(items):
 # ---------------------------------------------------------------------------
 
 
-def compile_meeting(meeting):
+def compile_meeting(meeting, on_step=_no_step):
     """회의 녹취 원문을 추출해 Decision/Interpretation을 저장하고 요약을 돌려준다.
 
     {"decisions": n, "ambiguous": n, "few_candidates": n,
@@ -672,15 +791,19 @@ def compile_meeting(meeting):
       유지할지 정하려고 남긴다. checked는 검사한 추천 문장 수, regenerate_failed는 재생성 호출이
       실패해서 원본을 그대로 남긴 수다(폐기와 구분한다). 가짜 응답 모드에서는 모두 0이다.
 
+    on_step(단계 이름)은 단계를 시작할 때마다 불린다(STEP_*). 없는 단계는 불리지 않는다 — 걸린 문장이 없으면
+    다시 쓰기를, LLM이 없는 시연 환경에서는 저장 앞의 단계를 건너뛴다.
+
     이미 Decision이 있는 회의는 건드리지 않는다(공개 뒤에 결정이 바뀌면 팀원이 확인한 내용과
     달라진다). 다시 추출하려면 호출 전에 draft 상태인 Decision을 지워야 한다.
     """
     if meeting.decisions.exists():
         raise DecisionCompileError("이미 결정 사항을 추출한 회의입니다. 다시 하려면 기존 결정을 먼저 지워 주세요.")
     source = meeting.transcript
-    items = compile_specs(source, meeting)
+    items = compile_specs(source, meeting, on_step)
     if not items:
         raise DecisionCompileError("녹취 원문에서 공개할 결정을 찾지 못했습니다.")
+    on_step(STEP_SAVE)
 
     ambiguous_count = 0
     few_candidates = 0
@@ -736,6 +859,7 @@ def _save_items(meeting, items, resolved_quotes=()):
                 meeting=meeting, order=order, what=item["topic"],
                 warnings=warnings, divergence_reason=divergence_reason, impact=item["impact"],
                 final_text=final_text, draft_hint=draft_hint,
+                original_text=final_text, settled_from=item.get("settled", ""),
                 # 그 결정이 나온 원문 구절 — 녹취 원문 창에서 하이라이트한다. AI 추천 문장에는
                 # 근거를 따로 붙이지 않으므로 결정마다 이 하나뿐이다.
                 evidence=item["evidence"],
@@ -795,6 +919,9 @@ def _resolve_item(item, resolved_quotes=()):
        문장에서 바로 draft_hint를 만든다 — "이 문장 그대로 공개" 후보를 고르지 않을 호스트를
        위한 출발점이다.
     """
+    if item.get("settled"):
+        # 진행자가 이미 확정한 문장이다(apply_decided). 원문은 여전히 모호하므로 규칙을 돌리면 같은 것을 또 묻게 된다.
+        return [], "", item["final"], [], ""
     if item["ambiguous"]:
         # AI가 이유를 비워 보낼 수 있다. 사유가 비면 has_warning이 False가 되어 모호한 결정이
         # 확인 없이 공개되므로, 기본 문구로라도 채워 확인 대상으로 남긴다.

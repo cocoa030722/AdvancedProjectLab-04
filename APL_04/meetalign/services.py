@@ -985,6 +985,34 @@ def summarize(transcript):
     return result if result is not None else transcript
 
 
+def merge_record(record, before, after):
+    """진행자가 고친 회의록에 바뀐 녹취 원문(before → after)의 내용을 합친다. 합치지 못했으면 빈 문자열.
+
+    실패했을 때 summarize처럼 원문을 돌려주지 않는다 — 고친 회의록이 사라진다.
+    """
+    if not _enabled():
+        return ""
+    old_lines, new_lines = set(before.splitlines()), set(after.splitlines())
+    removed = "\n".join(line for line in before.splitlines() if line.strip() and line not in new_lines)
+    added = "\n".join(line for line in after.splitlines() if line.strip() and line not in old_lines)
+    prompt = (
+        "아래 [회의록]은 사람이 직접 고친 것이다. 회의 파일이 바뀌어 녹취 원문이 달라졌으니, 바뀐 내용만 반영해 회의록 하나로 "
+        "합쳐라. 한국어로만 쓴다.\n"
+        "- 사람이 고친 값·표현·순서·항목은 전사본과 다르더라도 토씨까지 그대로 둔다. 요약하거나 다듬지 마라.\n"
+        "- [새로 들어온 원문]에만 있는 내용을 알맞은 섹션에 더한다. 이미 있는 내용은 되풀이하지 않는다.\n"
+        "- [없어진 원문]에만 나오고 지금의 [전사본]에는 없는 내용은 뺀다. 사람이 덧붙인 내용인지 분명하지 않으면 그대로 둔다.\n"
+        "- 전사본에 없는 내용을 지어내지 마라. 무엇을 바꿨는지 설명하지 말고 합친 회의록만 출력하라.\n\n"
+        "[회의록]\n" + record
+        + ("\n\n[새로 들어온 원문]\n" + added if added else "")
+        + ("\n\n[없어진 원문]\n" + removed if removed else "")
+        + "\n\n[전사본]\n" + after
+    )
+    try:
+        return (_generate_clean(prompt) or "").strip()
+    except OSError:
+        return ""
+
+
 # 대화창(chat)은 답변을 마크다운으로 그리지 않고 일반 글자로 보여준다. 그래서 모델이 **굵게**나
 # # 제목을 보내면 기호가 그대로 화면에 남는다. 프롬프트로 쓰지 말라고 하되, 모델이 지시를 어기는
 # 일이 흔해서 돌려주기 직전에 한 번 더 지운다.
@@ -1008,6 +1036,12 @@ def chat_reply(meeting, text, history=None):
     if history:
         lines = ["%s: %s" % ("나" if role == "user" else "AI", msg) for role, msg in history]
         history_block = "\n\n이전 대화 (참고해서 자연스럽게 이어서 답하라):\n" + "\n".join(lines)
+    from . import decision_compiler  # decision_compiler가 이 모듈을 쓰므로 위에서 부르면 순환 import다
+    record = decision_compiler.record_with_decided(meeting)
+    decided_rule = (
+        "- 회의록 끝의 %s은 진행자가 확정해 공개한 것이다. 회의록의 다른 내용과 다르면 이것을 따르라.\n"
+        % decision_compiler.DECIDED_HEADING
+    ) if record != meeting.record else ""
     prompt = (
         "아래는 회의록 내용이다. 질문을 두 종류로 구분해서 답하라. 반드시 한국어로만 답하고 다른 언어를 섞지 마라.\n"
         "- 회의에서 있었던 일·결정·누가 뭘 하기로 했는지처럼 회의 내용에 관한 질문이면, 회의록 내용만 근거로 답하라. "
@@ -1016,7 +1050,7 @@ def chat_reply(meeting, text, history=None):
         "설명하라. 이때는 '[일반 지식]'으로 답을 시작해서 회의록 근거가 아님을 표시하라.\n"
         "답은 그대로 일반 글자로 보이므로 마크다운 기호(**, #, *, 백틱 등)를 쓰지 말고 일반 문장으로 답하라. "
         "항목을 나눌 때는 '1.' 같은 숫자와 줄바꿈만 써라.\n\n"
-        "회의록:\n" + meeting.record + history_block + "\n\n질문: " + text
+        + decided_rule + "회의록:\n" + record + history_block + "\n\n질문: " + text
     )
     try:
         result = _generate_clean(prompt)

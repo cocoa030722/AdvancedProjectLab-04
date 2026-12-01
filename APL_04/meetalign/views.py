@@ -1,3 +1,5 @@
+import hashlib
+import json
 import mimetypes
 import os
 import re
@@ -823,7 +825,89 @@ def _save_answer(request, meeting):
 
 @login_required
 def summary(request, meeting_id):
-    return render(request, "meetalign/summary.html", {"meeting": _meeting(request, meeting_id)})
+    """회의록 보기. 진행자는 고칠 수 있다.
+
+    고친 내용은 내려받기와 LLM과의 대화, 다음 결정 추출에 쓰인다(decision_compiler.collect_meeting_info).
+    """
+    meeting = _meeting(request, meeting_id)
+    error, text = None, None
+    if request.method == "POST":
+        _require_host(meeting, request.user)
+        if not meeting.record:
+            raise Http404
+        action = request.POST.get("action")
+        if action == "save_record":
+            text = _record_text(request.POST)
+            error = _save_record_edit(meeting, request.POST)
+        if error is None:
+            return redirect("summary", meeting_id=meeting.id)
+    can_edit = bool(meeting.record) and meeting.host_id in (None, request.user.id)
+    return render(request, "meetalign/summary.html", {
+        "meeting": meeting, "can_edit": can_edit, "error": error,
+        "editing": can_edit and (error is not None or "edit" in request.GET),
+        # 저장이 거절됐으면 쓰던 글을 그대로 돌려준다 — 다시 저장하면 지금 회의록 위에 덮는다.
+        "record_text": meeting.record if text is None else text,
+        "record_version": _record_version(meeting),
+        "decided_rows": _decided_rows(meeting, request.POST if error else None),
+        "decided_lines": [decision_compiler.decided_line(entry) for entry in decision_compiler.decided_entries(meeting)],
+    })
+
+
+def _record_version(meeting):
+    """고치기 시작한 회의록과 [결정 확인 사항]이 저장할 때도 그대로인지 보는 표시."""
+    decided = [(e["id"], e["element"], e["decided"]) for e in decision_compiler.decided_entries(meeting)]
+    return hashlib.sha256(json.dumps([meeting.record, decided], ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _decided_rows(meeting, post=None):
+    """고치기 화면의 [결정 확인 사항] 줄. post가 있으면(저장이 거절됐으면) 쓰던 글을 그대로 돌려준다."""
+    rows = []
+    for entry in decision_compiler.decided_entries(meeting):
+        row = {"id": entry["id"], "element": entry["element"], "decided": " ".join(entry["decided"].split())}
+        row["old"] = dict(row)
+        for key in ("element", "decided"):
+            if post is not None and "%s_%d" % (key, entry["id"]) in post:
+                row[key] = " ".join(post["%s_%d" % (key, entry["id"])].split())
+        rows.append(row)
+    return rows
+
+
+def _save_record_edit(meeting, post):
+    """고친 회의록과 [결정 확인 사항]을 함께 저장한다. 저장하지 않았으면 사유를 돌려준다.
+
+    [결정 확인 사항]은 공개된 결정에서 만든 것이라, 결정된 내용을 고치면 공개된 확정 문장을 고치는 것과 같다 — 팀원의 확인 기록이
+    지워지고 수정 알림이 간다(_revise_final_text와 같은 처리).
+    """
+    text = _record_text(post)
+    if not text:
+        return "회의록을 비워 둘 수는 없습니다. 내용을 적어 주세요."
+    revised = False
+    with transaction.atomic():
+        current = Meeting.objects.select_for_update().get(pk=meeting.pk)
+        meeting.refresh_from_db()
+        if _record_version(current) != post.get("version", ""):
+            return ("고치는 동안 회의록이나 결정 확인 사항이 바뀌었습니다(다른 창에서 고쳤거나 새로 만들어졌습니다). 쓰던 내용은 "
+                    "아래에 그대로 있습니다. 다시 저장하면 바뀐 내용 대신 이 내용이 남습니다.")
+        rows = _decided_rows(current, post)
+        if any(not row["decided"] for row in rows):
+            return "결정된 내용을 비워 둘 수는 없습니다. 결정을 없애려면 결정 확인에서 공개를 취소하고 빼 주세요."
+        for row in rows:
+            if row["element"] != row["old"]["element"]:
+                # 비우면 자동으로 만든 애매한 요소로 돌아간다.
+                Decision.objects.filter(pk=row["id"]).update(element_text=row["element"])
+            if row["decided"] != row["old"]["decided"]:
+                decision_compiler.revise_final_text(Decision.objects.get(pk=row["id"]), row["decided"])
+                revised = True
+        if text != current.record.replace("\r\n", "\n").strip():
+            current.record, current.record_edited_at = text, timezone.now()
+            current.save(update_fields=["record", "record_edited_at"])
+    if revised:
+        notifications.notify_decision_change(meeting, Notification.KIND_REVISED)
+    return None
+
+
+def _record_text(post):
+    return post.get("record", "").replace("\r\n", "\n").strip()
 
 
 @login_required
@@ -840,7 +924,7 @@ def record_file(request, meeting_id):
     meeting = _meeting(request, meeting_id)
     if not meeting.record:
         raise Http404
-    response = HttpResponse(meeting.record, content_type="text/plain; charset=utf-8")
+    response = HttpResponse(decision_compiler.record_with_decided(meeting), content_type="text/plain; charset=utf-8")
     response["Content-Disposition"] = 'attachment; filename="meeting_record.txt"'
     return response
 
@@ -884,7 +968,10 @@ def _unpublish_decisions(meeting):
     published = meeting.decisions.exclude(status=Decision.STATUS_DRAFT)
     if not published.exists():
         return "공개된 항목이 없습니다."
-    published.update(status=Decision.STATUS_DRAFT, revised=False)
+    with transaction.atomic():
+        # 결정을 지우고 다시 추출해도 이미 정한 것이 반영되게, 내리기 전의 결정을 남겨 둔다.
+        Meeting.objects.filter(pk=meeting.pk).update(decided_prior=decision_compiler.decided_entries(meeting))
+        published.update(status=Decision.STATUS_DRAFT, revised=False)
     notifications.withdraw_unread(meeting)
     return None
 
@@ -1079,6 +1166,16 @@ def _current_choice(decision, interpretations):
 
 
 @login_required
+def decision_compile_progress(request, meeting_id):
+    """결정 추출 진행 상황(JSON). 추출 중인 화면이 물어 진행률을 고친다 — 진행자 전용."""
+    meeting = _decision_meeting(request, meeting_id)
+    _require_host(meeting, request.user)
+    response = JsonResponse(tasks.decision_compile_progress(meeting.id))
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@login_required
 def decision_review(request, meeting_id):
     """진행자 전용. 추출 → 결정 사항·경고 확인과 수정 → 항목별 확정 → "확정된 결정 공개"."""
     meeting = _decision_meeting(request, meeting_id)
@@ -1096,6 +1193,9 @@ def decision_review(request, meeting_id):
                 error = tasks.pop_decision_compile_error(meeting.id) or None
         elif action == "reset":
             error = _reset_decisions(meeting)
+        elif action == "forget_decided":
+            # 앞서 결정한 것을 잊고 처음부터 다시 추출한다.
+            Meeting.objects.filter(pk=meeting.pk).update(decided_prior=[])
         elif action == "save":
             error = _save_decision_edits(request, meeting)
         elif action == "publish":
@@ -1186,6 +1286,8 @@ def decision_review(request, meeting_id):
         "compiled": bool(decisions),
         # 추출 중이면 화면이 스스로 새로 고친다. 결정이 저장되는 즉시 끝난 것으로 본다.
         "compiling": compiling and not decisions,
+        "decided_prior": [decision_compiler.decided_line(entry) for entry in meeting.decided_prior if entry.get("decided")],
+        "compile_progress": tasks.decision_compile_progress(meeting.id),
         "ambiguous_rows": ambiguous_rows,
         "clear_rows": clear_rows,
         "carried_rows": carried_rows,

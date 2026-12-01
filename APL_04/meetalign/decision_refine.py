@@ -162,7 +162,7 @@ def _discard(item, text):
     item["draft_hint"] = item["draft_hint"] or decision_compiler._draft_hint_text(text)
 
 
-def refine_candidates(items, source, meeting_info=None):
+def refine_candidates(items, source, meeting_info=None, on_step=decision_compiler._no_step):
     """추천 문장을 검증하고, 걸린 것만 한 번 다시 쓰게 하고, 그래도 걸리면 버린다.
 
     같은 items를 고쳐서 돌려준다. 검사한 항목에는 item["check"]가 붙는다:
@@ -182,6 +182,7 @@ def refine_candidates(items, source, meeting_info=None):
     if not flagged:
         return items
 
+    on_step(decision_compiler.STEP_REWRITE)
     rewritten = _regenerate(items, flagged, source, meeting_info)
     for order, index in enumerate(flagged, start=1):
         item = items[index]

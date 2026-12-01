@@ -1,4 +1,5 @@
 import io
+import html
 import json
 import os
 import re
@@ -6162,6 +6163,333 @@ class KoreanTimezoneTests(TestCase):
         meeting.refresh_from_db()
         self.assertEqual(decision_compiler.collect_meeting_info(meeting)["date"], "2026년 11월 18일 (수)")
 
+class DecidedSectionTests(TestCase):
+    """공개한 결정이 회의록 아래 [결정 확인 사항]에 붙고, 다음 추출에 반영된다(decision_compiler.decided_entries, apply_decided)."""
+
+    EVIDENCE = "자료는 최대한 빨리 찾아볼게요."
+
+    def setUp(self):
+        self.host = User.objects.create_user("host", password="pw12345!")
+        self.team = Team.objects.create(name="t")
+        self.team.members.add(self.host)
+        self.meeting = Meeting.objects.create(
+            team=self.team, title="m", host=self.host, processing_status=Meeting.STATUS_DONE,
+            transcript=self.EVIDENCE + " 장소는 2층 회의실로 하겠습니다.", record="[요약]\n- 자료를 찾기로 함")
+        self.decision = Decision.objects.create(
+            meeting=self.meeting, order=0, what="자료 조사 기한", evidence=self.EVIDENCE,
+            divergence_reason="'최대한 빨리'가 언제인지 갈립니다", final_text="민수가 금요일까지 자료를 공유한다.")
+        self.review = reverse("decision_review", args=[self.meeting.id])
+        self.summary = reverse("summary", args=[self.meeting.id])
+        self.client.force_login(self.host)
+        self.line = "자료 조사 기한('최대한 빨리') → '민수가 금요일까지 자료를 공유한다'로 결정됨"
+        self.addCleanup(tasks._decision_jobs.pop, self.meeting.id, None)
+
+    def _act(self, action, **extra):
+        r = self.client.post(self.review, {"action": action, **extra})
+        self.meeting.refresh_from_db()
+        return r
+
+    def _lines(self):
+        return [decision_compiler.decided_line(e) for e in decision_compiler.decided_entries(self.meeting)]
+
+    def _compile(self, rows):
+        with patch.dict(os.environ, {"OLLAMA_MODEL": "m1"}), \
+             patch.object(services, "_generate", return_value=json.dumps(rows, ensure_ascii=False)) as gen:
+            decision_compiler.compile_meeting(self.meeting)
+        return [call.args[0] for call in gen.call_args_list]
+
+    def _republish_flow(self):
+        self._act("publish")
+        self._act("unpublish")
+        self._act("reset")
+        self.assertFalse(self.meeting.decisions.exists())
+
+    def test_publishing_adds_the_section_below_the_record(self):
+        self.assertNotContains(self.client.get(self.summary), "[결정 확인 사항]")
+        self._act("publish")
+        page = html.unescape(self.client.get(self.summary).content.decode())
+        self.assertLess(page.index("자료를 찾기로 함"), page.index("[결정 확인 사항]"))
+        self.assertIn(self.line, page)
+        text = self.client.get(reverse("record_file", args=[self.meeting.id])).content.decode()
+        self.assertTrue(text.endswith("[결정 확인 사항]\n- " + self.line))
+        self.assertEqual(self.meeting.record, "[요약]\n- 자료를 찾기로 함")  # 회의록 글 자체는 건드리지 않는다
+
+    def test_the_section_follows_a_revision_and_disappears_on_unpublish(self):
+        self._act("publish")
+        self._act("revise", decision_id=self.decision.pk, final_text="민수가 월요일까지 자료를 공유함")
+        self.assertEqual(self._lines(), ["자료 조사 기한('최대한 빨리') → '민수가 월요일까지 자료를 공유함'으로 결정됨"])
+        self._act("unpublish")
+        self.assertEqual(self._lines(), [])
+        self.assertNotContains(self.client.get(self.summary), "[결정 확인 사항]")
+
+    def test_only_ambiguous_or_edited_decisions_are_listed(self):
+        Decision.objects.create(meeting=self.meeting, order=1, what="장소", final_text="2층 회의실", original_text="2층 회의실")
+        Decision.objects.create(meeting=self.meeting, order=2, what="시간", final_text="오후 4시", original_text="오후 3시")
+        Decision.objects.create(meeting=self.meeting, order=3, what="예산", divergence_reason="갈려요",
+                                final_text="예산 — 다음 회의로", marked_undecided=True)
+        self._act("publish")
+        self.assertEqual(self._lines(), [self.line, "시간('오후 3시') → '오후 4시'로 결정됨"])
+
+    def test_chat_reads_the_section(self):
+        self._act("publish")
+        with patch.dict(os.environ, {"OLLAMA_MODEL": "m1"}), patch.object(services, "_generate", return_value="답") as gen:
+            services.chat_reply(self.meeting, "기한은?")
+        self.assertIn(self.line, gen.call_args.args[0])
+        self.assertIn("이것을 따르라", gen.call_args.args[0])
+
+    def test_extraction_reads_the_transcript_and_the_record(self):
+        self.decision.delete()
+        prompt = self._compile([{"topic": "장소", "ambiguous": False, "final": "장소는 2층 회의실이다.",
+                                 "evidence": "장소는 2층 회의실로 하겠습니다."}])[0]
+        self.assertIn(self.meeting.transcript, prompt)
+        self.assertIn("[요약된 회의록] AI가 전사본을 요약한 것이라", prompt)
+        self.assertIn("자료를 찾기로 함", prompt)
+        self.meeting.record_edited_at = timezone.now()
+        self.assertIn("진행자가 바로잡은 것", decision_compiler._compile_prompt(
+            "x", decision_compiler.collect_meeting_info(self.meeting)))
+        self.meeting.record = self.meeting.transcript  # 요약을 못 만든 회의 — 같은 글을 두 번 보내지 않는다
+        self.assertNotIn("[요약된 회의록]", decision_compiler._compile_prompt(
+            "x", decision_compiler.collect_meeting_info(self.meeting)))
+
+    def test_the_record_is_not_proof_of_a_filled_value(self):
+        self.assertNotIn("자료를 찾기로", decision_compiler._info_text(decision_compiler.collect_meeting_info(self.meeting)))
+
+    def test_a_decided_point_is_not_asked_again(self):
+        self._republish_flow()
+        self.assertContains(self.client.get(self.review), "앞서 결정한 1개를 반영해 추출합니다")
+        # AI가 같은 근거로 또 모호하다고 해도 다시 묻지 않고, 진행자가 확정한 문장을 그대로 쓴다.
+        prompts = self._compile([{"topic": "자료 조사", "decided": 1, "ambiguous": True, "why": "기한이 갈려요",
+                                  "evidence": self.EVIDENCE}])
+        self.assertIn("[앞서 결정한 것]", prompts[0])
+        self.assertIn(self.line, prompts[0])
+        self.assertEqual(len(prompts), 1)  # 추천 문장을 쓸 것이 없다
+        decision = self.meeting.decisions.get()
+        self.assertContains(self.client.get(self.review), "앞서 결정한 내용이라 다시 묻지 않습니다")
+        self.assertFalse(decision.needs_host)
+        self.assertEqual(decision.final_text, "민수가 금요일까지 자료를 공유한다.")
+        self._act("publish")
+        self.assertEqual(self._lines(), [self.line])
+
+    def test_a_decided_point_the_ai_left_out_is_put_back(self):
+        self._republish_flow()
+        self._compile([{"topic": "장소", "ambiguous": False, "final": "장소는 2층 회의실이다.",
+                        "evidence": "장소는 2층 회의실로 하겠습니다."}])
+        self.assertEqual([d.final_text for d in self.meeting.decisions.all()],
+                         ["장소는 2층 회의실이다.", "민수가 금요일까지 자료를 공유한다."])
+
+    def test_a_decided_point_is_asked_again_when_new_words_overturn_it(self):
+        self._republish_flow()
+        self.meeting.transcript += " 자료는 다음 달로 미루죠."
+        self.meeting.save(update_fields=["transcript"])
+        self._compile([{"topic": "자료 조사 기한", "decided": 1, "ambiguous": True, "why": "미뤘어요",
+                        "evidence": "자료는 다음 달로 미루죠."}])
+        decision = self.meeting.decisions.get()
+        self.assertTrue(decision.needs_host)
+        self.assertEqual(decision.settled_from, "")
+
+    def test_host_can_choose_not_to_carry_the_decided_points(self):
+        self._republish_flow()
+        self._act("forget_decided")
+        self.assertEqual(self.meeting.decided_prior, [])
+        self.assertNotContains(self.client.get(self.review), "반영해 추출합니다")
+
+    def _edit(self, version=None, **fields):
+        r = self.client.post(self.summary, {"action": "save_record", "record": self.meeting.record,
+                                            "version": version or views._record_version(self.meeting), **fields})
+        self.meeting.refresh_from_db()
+        self.decision.refresh_from_db()
+        return r
+
+    def test_the_section_is_edited_together_with_the_record(self):
+        self._act("publish")
+        member = User.objects.create_user("member", password="pw12345!")
+        self.team.members.add(member)
+        page = self.client.get(self.summary + "?edit=1")
+        self.assertContains(page, 'name="decided_%d" value="민수가 금요일까지 자료를 공유한다."' % self.decision.pk)
+        self.assertRedirects(self._edit(**{
+            "record": "[요약]\n- 고친 요약", "element_%d" % self.decision.pk: "조사 마감",
+            "decided_%d" % self.decision.pk: "민수가 월요일까지 공유함"}), self.summary)
+        self.assertEqual(self.meeting.record, "[요약]\n- 고친 요약")
+        self.assertEqual(self._lines(), ["조사 마감 → '민수가 월요일까지 공유함'으로 결정됨"])
+        self.assertEqual((self.decision.final_text, self.decision.revised), ("민수가 월요일까지 공유함", True))
+        self.assertEqual(Notification.objects.filter(user=member, kind=Notification.KIND_REVISED).count(), 1)
+        self._edit(**{"element_%d" % self.decision.pk: ""})  # 비우면 자동으로 만든 것으로 돌아간다
+        self.assertTrue(self._lines()[0].startswith("자료 조사 기한('최대한 빨리')"))
+
+    def test_editing_only_the_section_leaves_the_record_unedited(self):
+        self._act("publish")
+        self._edit(**{"decided_%d" % self.decision.pk: "바뀐 결정"})
+        self.assertIsNone(self.meeting.record_edited_at)
+        self.assertEqual(self.decision.final_text, "바뀐 결정")
+
+    def test_saving_the_section_unchanged_does_not_notify(self):
+        self._act("publish")
+        self._edit(record="고침", **{"decided_%d" % self.decision.pk: self.decision.final_text})
+        self.assertFalse(self.decision.revised)
+        self.assertFalse(Notification.objects.filter(kind=Notification.KIND_REVISED).exists())
+
+    def test_an_empty_decision_saves_nothing(self):
+        self._act("publish")
+        r = self._edit(record="고침", **{"decided_%d" % self.decision.pk: " "})
+        self.assertContains(r, "결정된 내용을 비워 둘 수는 없습니다")
+        self.assertContains(r, "고침")
+        self.assertNotEqual(self.meeting.record, "고침")
+        self.assertEqual(self.decision.final_text, "민수가 금요일까지 자료를 공유한다.")
+
+    def test_a_decision_changed_meanwhile_is_not_overwritten_silently(self):
+        self._act("publish")
+        old = views._record_version(self.meeting)
+        self._act("revise", decision_id=self.decision.pk, final_text="다른 창에서 고친 결정")
+        r = self._edit(version=old, **{"decided_%d" % self.decision.pk: "내가 쓰던 결정"})
+        self.assertContains(r, "결정 확인 사항이 바뀌었습니다")
+        self.assertContains(r, "내가 쓰던 결정")
+        self.assertEqual(self.decision.final_text, "다른 창에서 고친 결정")
+
+    def test_decisions_of_another_meeting_or_unpublished_ones_cannot_be_edited_here(self):
+        other = Meeting.objects.create(team=self.team, title="o", host=self.host, record="r")
+        outside = Decision.objects.create(meeting=other, order=0, what="x", divergence_reason="갈려요",
+                                          final_text="그대로", status=Decision.STATUS_PUBLISHED)
+        self._edit(**{"decided_%d" % outside.pk: "몰래", "decided_%d" % self.decision.pk: "공개 전"})
+        outside.refresh_from_db()
+        self.assertEqual((outside.final_text, self.decision.final_text), ("그대로", "민수가 금요일까지 자료를 공유한다."))
+
+    def test_particle_follows_the_last_letter(self):
+        for text, ending in (("회의실", "'회의실'로"), ("금요일까지 함.", "'금요일까지 함'으로"), ("오후 4시", "'오후 4시'로"), ("PPT", "'PPT'로")):
+            self.assertIn(ending + " 결정됨", decision_compiler.decided_line({"element": "x", "decided": text}))
+
+
+class RecordEditTests(TestCase):
+    """진행자가 회의록을 고친다(views.summary). 고친 것은 회의록을 다시 만들어도 사라지지 않는다(tasks._save_record)."""
+
+    def setUp(self):
+        self.host = User.objects.create_user("host", password="pw12345!")
+        self.member = User.objects.create_user("member", password="pw12345!")
+        self.team = Team.objects.create(name="t")
+        self.team.members.add(self.host, self.member)
+        self.meeting = Meeting.objects.create(
+            team=self.team, title="m", host=self.host, processing_status=Meeting.STATUS_DONE,
+            transcript="원문", record="[요약]\n- AI가 쓴 요약")
+        Recording.objects.create(meeting=self.meeting, file=SimpleUploadedFile("a.txt", b"x"),
+                                 status=Recording.STATUS_DONE, transcript="원문")
+        self.url = reverse("summary", args=[self.meeting.id])
+        self.client.force_login(self.host)
+
+    def _save(self, text, version=None):
+        version = version or views._record_version(Meeting.objects.get(pk=self.meeting.pk))
+        r = self.client.post(self.url, {"action": "save_record", "record": text, "version": version})
+        self.meeting.refresh_from_db()
+        return r
+
+    def _regenerate(self, record, transcript="원문\n새 파일의 말"):
+        """파일이 바뀌어 회의록을 다시 만든다. 쓰인 (summarize, merge_record)를 돌려준다."""
+        with patch.object(services, "summarize", return_value=record) as made, \
+             patch.object(services, "merge_record", return_value=record) as merged, \
+             patch.object(tasks, "_transcript_sections", return_value=[transcript]):
+            tasks.refresh_meeting(Meeting.objects.get(pk=self.meeting.pk))
+        self.meeting.refresh_from_db()
+        return made, merged
+
+    def test_host_edits_the_record_and_it_is_used_everywhere(self):
+        self.assertContains(self.client.get(self.url), "회의록 고치기")
+        self.assertContains(self.client.get(self.url + "?edit=1"), '<textarea id="record-text"')
+        self.assertRedirects(self._save("[요약]\r\n- 고친 요약"), self.url)
+        self.assertEqual(self.meeting.record, "[요약]\n- 고친 요약")
+        self.assertContains(self.client.get(self.url), timezone.localtime(self.meeting.record_edited_at).strftime("%Y.%m.%d %H:%M 수정됨"))
+        self.assertIn("고친 요약", self.client.get(reverse("record_file", args=[self.meeting.id])).content.decode())
+        self.assertEqual(self.meeting.transcript, "원문")
+
+    def test_saving_without_a_change_does_not_mark_it_edited(self):
+        self._save("[요약]\r\n- AI가 쓴 요약")
+        self.assertIsNone(self.meeting.record_edited_at)
+
+    def test_members_can_read_but_not_edit(self):
+        self.client.force_login(self.member)
+        self.assertNotContains(self.client.get(self.url + "?edit=1"), "record-text")
+        for action in ("save_record", "아무거나"):
+            r = self.client.post(self.url, {"action": action, "record": "x", "version": ""})
+            self.assertEqual(r.status_code, 403)
+        self.meeting.refresh_from_db()
+        self.assertEqual(self.meeting.record, "[요약]\n- AI가 쓴 요약")
+
+    def test_an_empty_record_is_refused(self):
+        self.assertContains(self._save("  \n "), "비워 둘 수는 없습니다")
+        self.assertIn("AI가 쓴 요약", self.meeting.record)
+
+    def test_a_record_changed_meanwhile_is_not_overwritten_silently(self):
+        old = views._record_version(self.meeting)
+        self._regenerate("[요약]\n- 새로 만든 요약")
+        r = self._save("내가 쓰던 글", version=old)
+        self.assertContains(r, "고치는 동안 회의록이나 결정 확인 사항이 바뀌었습니다")
+        self.assertContains(r, "내가 쓰던 글")
+        self.assertIn("새로 만든 요약", self.meeting.record)
+        self._save("내가 쓰던 글", version=r.context["record_version"])  # 알고 다시 저장하면 남는다
+        self.assertEqual(self.meeting.record, "내가 쓰던 글")
+
+    def test_a_changed_file_is_merged_into_the_edited_record(self):
+        """고친 회의록을 새것으로 덮지도, 두 벌로 나누지도 않는다."""
+        self._save("고친 요약")
+        first = self.meeting.record_edited_at
+        made, merged = self._regenerate("고친 요약\n새 내용")
+        made.assert_not_called()
+        merged.assert_called_once_with("고친 요약", "원문", "원문\n새 파일의 말")
+        self.assertEqual(self.meeting.record, "고친 요약\n새 내용")
+        self.assertGreater(self.meeting.record_edited_at, first)
+        page = self.client.get(self.url)
+        self.assertContains(page, "수정됨")
+        self.assertNotContains(page, "AI 회의록으로")
+        self.assertNotContains(page, "새 회의록")
+
+    def test_an_unchanged_transcript_does_not_touch_the_edited_record(self):
+        self._save("고친 요약")
+        made, merged = self._regenerate("덮어쓴 요약", transcript="원문")
+        made.assert_not_called()
+        merged.assert_not_called()
+        self.assertEqual(self.meeting.record, "고친 요약")
+
+    def test_a_failed_merge_keeps_the_edit_and_says_so_until_it_is_merged(self):
+        self._save("고친 요약")
+        for _ in range(2):  # 여러 번 실패해도 한 번만 알린다
+            self._regenerate("")
+            self.assertEqual(self.meeting.record, "고친 요약\n\n" + tasks.RECORD_NOT_MERGED)
+        _, merged = self._regenerate("고친 요약\n새 내용")  # 원문이 그대로여도 못 합친 것은 다시 합친다
+        self.assertEqual(merged.call_args.args[0], "고친 요약")
+        self.assertEqual(self.meeting.record, "고친 요약\n새 내용")
+
+    def test_an_edit_made_while_regenerating_survives(self):
+        """회의록을 만드는 몇 분 사이에 고친 것도 덮지 않고, 그 위에 다시 합친다."""
+        def edit_meanwhile(transcript):
+            self._save("그사이 고친 요약")
+            return "늦게 나온 요약"
+        with patch.object(services, "summarize", side_effect=edit_meanwhile), \
+             patch.object(tasks, "_transcript_sections", return_value=["바뀐 원문"]), \
+             patch.object(services, "merge_record", side_effect=lambda record, before, after: record + " + 새 내용"):
+            tasks.refresh_meeting(Meeting.objects.get(pk=self.meeting.pk))
+        self.meeting.refresh_from_db()
+        self.assertEqual(self.meeting.record, "그사이 고친 요약 + 새 내용")
+
+    def test_merging_shows_the_ai_what_changed(self):
+        with patch.dict(os.environ, {"OLLAMA_MODEL": "m1"}), patch.object(services, "_generate", return_value="합친 것") as gen:
+            self.assertEqual(services.merge_record("고친 요약", "남은 말\n지운 말", "남은 말\n새 말"), "합친 것")
+        prompt = gen.call_args.args[0]
+        self.assertIn("[새로 들어온 원문]\n새 말\n", prompt)
+        self.assertIn("[없어진 원문]\n지운 말\n", prompt)
+        with patch.dict(os.environ, {"OLLAMA_MODEL": "m1"}), patch.object(services, "_generate", side_effect=OSError):
+            self.assertEqual(services.merge_record("고친 요약", "a", "b"), "")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(services.merge_record("고친 요약", "a", "b"), "")
+
+    def test_an_unedited_record_is_replaced_as_before(self):
+        self._regenerate("새 요약")
+        self.assertEqual((self.meeting.record, self.meeting.record_edited_at), ("새 요약", None))
+
+    def test_removing_every_file_clears_the_edited_record_too(self):
+        self._save("고친 요약")
+        self.meeting.recordings.all().delete()
+        tasks.refresh_meeting(Meeting.objects.get(pk=self.meeting.pk))
+        self.meeting.refresh_from_db()
+        self.assertEqual((self.meeting.record, self.meeting.record_edited_at), ("", None))
+
+
 class BackgroundDecisionCompileTests(TestCase):
     """결정 사항 추출은 요청 안에서 기다리지 않고 백그라운드에서 돈다(tasks.start_decision_compile)."""
 
@@ -6218,6 +6546,62 @@ class BackgroundDecisionCompileTests(TestCase):
             tasks._run_decision_compile(self.meeting.id)
         self.assertFalse(tasks.decision_compile_state(self.meeting.id)["running"])
         self.assertContains(self.client.get(self.url), "결정 사항 추출 중 오류가 났습니다")
+
+    def test_progress_moves_forward_as_each_step_starts(self):
+        """진행률은 실제로 넘어간 단계만큼이다 — 단계가 넘어갈 때마다 오르고 뒤로 가지 않는다."""
+        url = reverse("decision_compile_progress", args=[self.meeting.id])
+        self.assertEqual(self.client.get(url).json(), {"running": False})
+        tasks._decision_jobs[self.meeting.id] = {"running": True, "error": ""}
+        seen = [self.client.get(url).json()["percent"]]
+        for step in (decision_compiler.STEP_EXTRACT, decision_compiler.STEP_RECOMMEND, decision_compiler.STEP_CHECK,
+                     decision_compiler.STEP_REWRITE, decision_compiler.STEP_SAVE):
+            tasks._set_decision_step(self.meeting.id, step)
+            seen.append(self.client.get(url).json()["percent"])
+        self.assertEqual(seen, sorted(set(seen)))
+        self.assertTrue(0 <= seen[0] and seen[-1] < 100)  # 끝나기 전에는 100%가 아니다
+        tasks._set_decision_step(self.meeting.id, decision_compiler.STEP_RECOMMEND)
+        self.assertEqual([s["state"] for s in self.client.get(url).json()["steps"]], ["done", "now", "wait", "wait"])
+        page = self.client.get(self.url)
+        self.assertContains(page, '<span id="compile-percent">50%</span>')
+        self.assertContains(page, 'data-progress-url="%s"' % url)
+
+    def test_the_compiler_reports_the_steps_it_really_goes_through(self):
+        item = [{"topic": "배포", "ambiguous": True, "why": "기한이 갈려요", "evidence": "배포 스크립트는 제가 금요일까지 정리하겠습니다."}]
+        steps = []
+        with patch.dict(os.environ, {"OLLAMA_MODEL": "m1"}), \
+             patch.object(services, "_generate", return_value=json.dumps(item, ensure_ascii=False)):
+            decision_compiler.compile_meeting(self.meeting, on_step=steps.append)
+        self.assertEqual(steps, ["extract", "recommend", "check", "save"])
+        self.assertLessEqual(set(steps) | {decision_compiler.STEP_REWRITE}, set(tasks._DECISION_STEPS))
+
+    def test_rewriting_is_reported_only_when_a_sentence_was_flagged(self):
+        item = {"topic": "배포", "ambiguous": True, "why": "갈려요", "impact": "", "fills": [], "final": "",
+                "evidence": "배포 스크립트는 제가 금요일까지 정리하겠습니다.", "draft_hint": "",
+                "candidates": [{"text": "배포 스크립트는 제가 금요일까지 정리하겠습니다.", "evidence": "", "recommended": True}]}
+        steps = []
+        with patch.dict(os.environ, {"OLLAMA_MODEL": "m1"}), patch.object(services, "_generate", return_value="[]"):
+            decision_refine.refine_candidates([item], self.meeting.transcript, None, steps.append)
+        self.assertEqual(steps, ["rewrite"])
+
+    def test_the_job_passes_its_steps_to_the_progress(self):
+        tasks._decision_jobs[self.meeting.id] = {"running": True, "error": ""}
+
+        def fake(meeting, on_step):
+            on_step(decision_compiler.STEP_CHECK)
+            self.assertEqual(tasks.decision_compile_progress(meeting.id)["step"], 3)
+        with patch.object(decision_compiler, "compile_meeting", side_effect=fake):
+            tasks._run_decision_compile(self.meeting.id)
+        self.assertEqual(tasks.decision_compile_state(self.meeting.id), {"running": False, "error": ""})
+        tasks._set_decision_step(self.meeting.id, decision_compiler.STEP_SAVE)  # 끝난 뒤에는 되살아나지 않는다
+        self.assertEqual(tasks.decision_compile_progress(self.meeting.id), {"running": False})
+
+    def test_progress_is_for_the_host_only(self):
+        member = User.objects.create_user("member", password="pw12345!")
+        self.team.members.add(member)
+        self.client.force_login(member)
+        self.assertIn(self.client.get(reverse("decision_compile_progress", args=[self.meeting.id])).status_code, (403, 404))
+        self.client.logout()
+        self.assertEqual(self.client.get(reverse("decision_compile_progress", args=[self.meeting.id])).status_code, 302)
 
     def test_an_already_compiled_meeting_is_refused_without_starting_a_job(self):
         Decision.objects.create(meeting=self.meeting, order=0, what="x", final_text="x")
