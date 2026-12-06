@@ -24,14 +24,15 @@
   .step-nav {
     position:fixed; z-index:15; left:50%; bottom:16px; transform:translateX(-50%);
     width:min(760px, calc(100vw - 32px)); box-sizing:border-box;
-    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px;
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:10px 16px;
     padding:10px 14px; background:var(--surface); border:1px solid var(--line);
     border-radius:14px; box-shadow:var(--shadow);
   }
   .step-nav[hidden], .step-move[hidden] { display:none; }
   .step-move, .step-actions { display:flex; align-items:center; gap:10px; }
-  .step-move { flex:1 1 auto; justify-content:space-between; }
-  .step-actions { flex:0 0 auto; margin-left:auto; }
+  /* 이전·다음·저장·공개를 한 덩어리로 줄 가운데에 둔다. */
+  .step-move { flex:0 0 auto; }
+  .step-actions { flex:0 0 auto; }
   .step-nav button { margin:0; }
   /* 고정된 버튼 줄이 본문 마지막 줄을 가리지 않게 줄 높이만큼 아래 여백을 둔다(스크립트가 높이를 잰다). */
   body.has-step-nav main.container { padding-bottom:var(--step-nav-space, 120px); }
@@ -82,10 +83,13 @@
   /* 넓은 화면에서는 본문을 왼쪽으로 비켜 원본 창과 나란히 보이게 한다. */
   @media (min-width: 1100px) {
     body.transcript-open main.container { margin-right:calc(min(46vw, 560px) + 16px); margin-left:auto; }
-    /* 원본 창이 열리면 본문이 왼쪽으로 비키므로 버튼 줄도 남은 폭의 가운데로 옮긴다. */
+    /* 원본 창이 열리면 본문이 오른쪽(원본 창 옆)으로 붙으므로, 버튼 줄도 남은 폭의 가운데가 아니라
+       본문 칸과 같은 자리에 둔다 — 가운데로 옮기면 줄이 본문 칸 왼쪽으로 삐져나간다.
+       본문은 오른쪽 끝이 원본 창에서 16px 떨어지고 안쪽 여백이 20px이다(main.container). */
     body.transcript-open .step-nav {
-      left:calc((100vw - min(46vw, 560px)) / 2);
-      width:min(760px, calc(100vw - min(46vw, 560px) - 48px));
+      left:auto; transform:none;
+      right:calc(min(46vw, 560px) + 36px);
+      width:min(760px, calc(100vw - min(46vw, 560px) - 56px));
     }
   }
   @media (max-width: 1099px) {
