@@ -604,9 +604,10 @@
   }
   toggle.addEventListener("click", function () { setView(document.body.classList.contains("shelf-on") ? "list" : "shelf"); });
   // 서버가 아는 쿠키 값을 먼저 따른다(그 모양으로 화면을 보냈다). 쿠키가 없으면 예전처럼 브라우저 저장소.
+  // 아무 값도 없으면 목록이 기본이다 — 서버(context_processors.library_view)도 같은 기본값으로 보낸다.
   var saved = (document.cookie.match(/(?:^|; )meetalign_view=(list|shelf)/) || [])[1] || null;
   if (!saved) { try { saved = localStorage.getItem(VIEW_KEY); } catch (e) {} }
-  setView(saved === "list" ? "list" : "shelf");
+  setView(saved === "shelf" ? "shelf" : "list");
   var lastSize = "";
   function onResize() {
     // 화면 폭이나 창 높이가 바뀔 때만 다시 짓는다 — 서가 높이는 스크립트가 바꾸므로, 그것만 바뀐 것으로 되풀이하지 않게.

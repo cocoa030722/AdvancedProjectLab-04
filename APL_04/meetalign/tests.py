@@ -1313,6 +1313,17 @@ class BackgroundProcessingTests(TestCase):
         r = self.client.get(reverse("meeting_result", args=[self.meeting.id]))
         self.assertContains(r, "http-equiv=\"refresh\"")
         self.assertContains(r, "녹음을 글로 옮기고")
+        self.assertNotContains(r, 'd="M20 6 9 17l-5-5"')  # 만드는 중에는 체크를 보여주지 않는다
+
+    def test_result_page_swaps_the_head_icon_for_a_check_when_the_record_is_done(self):
+        """회의록이 완성된 화면에 '만드는 중' 아이콘이 그대로 남아 있으면 아직 처리 중인 것으로 보인다."""
+        self.meeting.processing_status = Meeting.STATUS_DONE
+        self.meeting.record = "[결정 사항] 배포"
+        self.meeting.save()
+        r = self.client.get(reverse("meeting_result", args=[self.meeting.id]))
+        self.assertContains(r, "회의록 생성이 완료되었습니다.")
+        self.assertContains(r, 'd="M20 6 9 17l-5-5"')  # 체크
+        self.assertNotContains(r, 'd="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2"')
 
     def test_background_mode_starts_a_thread_instead_of_running_inline(self):
         rec = Recording.objects.create(meeting=self.meeting, file=SimpleUploadedFile("a.wav", b"RIFF"), status=Recording.STATUS_PROCESSING)
@@ -2938,9 +2949,12 @@ class DecisionFillPromptTests(TestCase):
 
     def test_a_meeting_info_value_counts_as_a_proven_source(self):
         """참석자 이름으로 담당을 채웠다면 그것은 추정이 아니다 — 회의 정보에 있는 값이다."""
+        # 회의 정보에는 회의가 열린 날짜가 "N년 N월 N일"로 들어간다 — 오늘이 12월 5일이면 "12월 5일"이
+        # 그 안에 있어 증명된 값이 된다. 회의 정보에 없는 날짜를 써야 '추정'을 보는 테스트가 된다.
+        other_day = timezone.localdate() + timedelta(days=200)
         raw = json.dumps([dict(self.AMBIGUOUS, fills=[
             {"gap": "담당", "value": "지은", "source": "회의정보"},
-            {"gap": "기한", "value": "12월 5일", "source": "회의정보"},
+            {"gap": "기한", "value": "%d월 %d일" % (other_day.month, other_day.day), "source": "회의정보"},
         ])], ensure_ascii=False)
         with patch.dict(os.environ, {"OLLAMA_MODEL": "m1"}), patch.object(services, "_generate", return_value=raw):
             decision_compiler.compile_meeting(self.meeting)
@@ -3539,6 +3553,13 @@ class DecisionReviewTests(TestCase):
         self.assertIn('value="save" form="decision-form"', bar)
         self.assertIn('value="publish" form="decision-form"', bar)
         self.assertIn('id="decision-form"', html)
+        # 이전·다음·저장·공개는 줄 양 끝으로 벌리지 않고 가운데에 모은다.
+        self.assertIn("justify-content:center; gap:10px 16px;", html)
+        self.assertIn(".step-move { flex:0 0 auto; }", html)
+        self.assertIn(".step-actions { flex:0 0 auto; }", html)
+        # 원본 창이 열리면 본문이 그 옆으로 붙는다 — 버튼 줄도 같은 자리여야 본문 칸 밖으로 삐져나가지 않는다.
+        self.assertIn("right:calc(min(46vw, 560px) + 36px);", html)
+        self.assertIn("width:min(760px, calc(100vw - min(46vw, 560px) - 56px));", html)
 
     def test_card_animation_does_not_leave_a_transform_behind(self):
         """fill-mode가 both면 끝난 뒤에도 transform이 남아 카드 안의 position:fixed가 카드 기준이 된다."""
@@ -8411,6 +8432,18 @@ class BookshelfDesignTests(TestCase):
         self.team = Team.objects.create(name='디자인 "팀" <A>', created_by=self.user)
         self.team.members.add(self.user)
         self.client.force_login(self.user)
+        # 기본 화면은 목록이다 — 도서관 모양을 보는 이 묶음은 '서가로 보기'를 고른 상태로 본다.
+        self.client.cookies["meetalign_view"] = "shelf"
+
+    def test_the_list_look_is_the_default_until_the_shelf_is_chosen(self):
+        """기본은 목록(원래 모양) — 쿠키에 '서가로 보기'가 남은 뒤에만 도서관 모양으로 보낸다(서버·스크립트 같은 기본값)."""
+        del self.client.cookies["meetalign_view"]
+        page = self.client.get(reverse("index")).content.decode()
+        self.assertIn('<body class=""', page)
+        self.assertNotIn('<img class="library-scene"', page)
+        self.assertIn('setView(saved === "shelf" ? "shelf" : "list");', page)
+        self.client.cookies["meetalign_view"] = "shelf"
+        self.assertIn('<body class="shelf-page"', self.client.get(reverse("index")).content.decode())
 
     def test_my_teams_page_is_a_bookshelf_with_the_title_in_the_middle(self):
         page = self.client.get(reverse("index")).content.decode()
