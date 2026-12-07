@@ -9,7 +9,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)
 ![Django](https://img.shields.io/badge/Django-6.1-092E20?logo=django&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-732%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-786%20passed-brightgreen)
 
 </div>
 
@@ -158,7 +158,7 @@ flowchart LR
 
 ## 검증
 
-- **자동 테스트 732개 전부 통과** (`python manage.py test`, 약 7초)
+- **자동 테스트 786개 전부 통과** (`python manage.py test`, 약 9초)
   - 실제 API를 부르지 않고 외부 호출을 stub으로 바꿔 **요청 형식까지** 검사합니다. 셸에 키가 있는지 여부와 무관하게 결과가 항상 같습니다.
 - **실측** (Windows 11 노트북, RTX 4060 Laptop)
   - CLOVA Speech: 24초 한국어 음성 → 2.5초
